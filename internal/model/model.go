@@ -1,0 +1,64 @@
+// Package model holds the domain types shared across all packages.
+package model
+
+// Song is a searchable/playable track.
+type Song struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Artists string `json:"artists"`
+	Album   string `json:"album"`
+	VIP     bool   `json:"vip"`
+}
+
+// Mode is the playback mode.
+type Mode string
+
+const (
+	ModeSequential Mode = "sequential" // 顺序播放
+	ModeShuffle    Mode = "shuffle"    // 随机播放
+	ModeLoop       Mode = "loop"       // 列表循环
+	ModeLoopOne    Mode = "loopone"    // 单曲循环
+)
+
+// ValidMode reports whether m is a known playback mode.
+func ValidMode(m string) bool {
+	switch Mode(m) {
+	case ModeSequential, ModeShuffle, ModeLoop, ModeLoopOne:
+		return true
+	}
+	return false
+}
+
+// Status is the current player status, populated from real web feedback.
+type Status struct {
+	Playing  bool    `json:"playing"`
+	Song     *Song   `json:"song"`
+	Position float64 `json:"position"` // seconds
+	Duration float64 `json:"duration"` // seconds
+	LoggedIn bool    `json:"logged_in"`
+	Mode     Mode    `json:"mode"`
+}
+
+// LyricLine is a single timestamped lyric line.
+type LyricLine struct {
+	Time float64 `json:"time"` // seconds
+	Text string  `json:"text"`
+}
+
+// Event is emitted on the event bus.
+type Event struct {
+	Type EventType
+	Data any
+}
+
+// EventType enumerates the kinds of events the core publishes.
+type EventType int
+
+const (
+	EventStatus EventType = iota
+	EventSearch
+	EventLogin
+	EventLyric
+	EventLog
+	EventError
+)

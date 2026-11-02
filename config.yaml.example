@@ -1,0 +1,13 @@
+# netease configuration (copy to ~/.config/netease/config.yaml)
+browser:
+  type: auto              # auto | chrome | chromium | edge
+  executable_path: ""     # override the detected binary, e.g. /usr/bin/google-chrome
+  user_data_dir: ""       # empty -> ~/.local/share/netease/browser (persists login)
+  headless: false         # v1 uses a visible browser for QR login + audio
+  startup_url: "https://music.163.com/st/webplayer"
+
+api:
+  enabled: true
+  address: "127.0.0.1:8899"
+
+debug: false
