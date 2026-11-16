@@ -5,7 +5,8 @@ import "netease/internal/model"
 
 // Queue is an ordered list of songs plus a current index. It mirrors the search
 // results so that /play <n> and /playlist can resolve indices to songs.
-// Actual playback (next/prev/mode) is driven by the web player.
+// In api mode the queue also drives next/previous/mode; in browser mode the web
+// player does.
 type Queue struct {
 	songs []model.Song
 	index int // 0-based current index
@@ -43,6 +44,9 @@ func (q *Queue) Current() (model.Song, bool) {
 	}
 	return q.songs[q.index], true
 }
+
+// CurrentIndex returns the 0-based current index, or -1 when none is set.
+func (q *Queue) CurrentIndex() int { return q.index }
 
 // List returns a copy of the queue contents.
 func (q *Queue) List() []model.Song {

@@ -18,6 +18,13 @@ const (
 	colDim  = "#8a8a8a"
 )
 
+// chromeRows is how many terminal rows the fixed parts of the main screen
+// consume (header block, status line, input box, key-hint bar and the blank
+// lines around them). The content area gets height-chromeRows rows so the
+// input box stays visible even when a long result list would otherwise push it
+// off the bottom of the terminal.
+const chromeRows = 14
+
 var (
 	accentStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
 	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
@@ -39,8 +46,21 @@ var (
 			Padding(0, 1)
 )
 
-// View renders the whole screen.
+// View renders the whole screen. While a QR login is pending it shows only the
+// login popup, sized to the terminal so the code is never cut off.
 func (m *Model) View() string {
+	if m.loginPrompt != nil {
+		return m.renderLoginPrompt()
+	}
+	if url := m.engine.State.LoginQR(); url != "" {
+		return m.renderLoginModal(url)
+	}
+	w, h := m.screenSize()
+	return fitScreen(m.renderMain(h), w, h-1)
+}
+
+// renderMain renders the normal player screen (header, status, content, input).
+func (m *Model) renderMain(height int) string {
 	st := m.engine.State.Status()
 
 	var b strings.Builder
@@ -50,13 +70,24 @@ func (m *Model) View() string {
 	b.WriteString(renderStatus(st))
 	b.WriteString("\n\n")
 
-	if qr := m.engine.State.LoginQR(); qr != "" {
-		b.WriteString(dimStyle.Render("请用网易云音乐 App 扫描二维码登录："))
-		b.WriteString("\n")
-		b.WriteString(qr)
-		b.WriteString("\n")
-	} else if m.loading {
-		b.WriteString(m.spinner.View() + " " + m.loadingMsg + "...\n")
+	// The input box and the key-hint bar at the bottom are fixed chrome and
+	// must stay visible no matter how many results are shown; a long result
+	// list used to push them off the bottom of the terminal. Give the content
+	// area only the rows that are left after reserving that chrome.
+	contentRows := height - chromeRows
+	if contentRows < 3 {
+		contentRows = 3
+	}
+
+	if m.loading {
+		// While a command runs, show the live progress message when the backend
+		// publishes one (e.g. "浏览器已打开…已等待 12s"), so long operations do
+		// not look like the app is frozen.
+		label := m.loadingMsg + "..."
+		if msg := strings.TrimSpace(m.engine.State.Message()); msg != "" && !isError(msg) {
+			label = msg
+		}
+		b.WriteString(m.spinner.View() + " " + label + "\n")
 	} else {
 		results := m.engine.State.Results()
 		msg := m.engine.State.Message()
@@ -65,13 +96,13 @@ func (m *Model) View() string {
 			if isError(msg) {
 				b.WriteString(errStyle.Render(msg) + "\n")
 			}
-			b.WriteString(renderLyrics(m.engine.State.Lyrics(), st.Position, m.height-10, m.lyricScroll))
+			b.WriteString(renderLyrics(m.engine.State.Lyrics(), st.Position, contentRows, m.lyricScroll))
 		case len(results) > 0:
 			if isError(msg) {
 				b.WriteString(errStyle.Render(msg) + "\n")
 			}
 			page, pages := m.engine.State.Page()
-			b.WriteString(renderResults(results, m.cursor, m.height-10, page, pages))
+			b.WriteString(renderResults(results, m.cursor, contentRows, page, pages))
 		case msg != "":
 			if isError(msg) {
 				b.WriteString(errStyle.Render(msg))
@@ -79,7 +110,11 @@ func (m *Model) View() string {
 				b.WriteString(msg)
 			}
 		default:
-			b.WriteString(dimStyle.Render("直接输入歌名搜索，回车播放 · /help 查看全部命令"))
+			if st.LoggedIn {
+				b.WriteString(dimStyle.Render("直接输入歌名搜索，回车播放 · /help 查看全部命令"))
+			} else {
+				b.WriteString(dimStyle.Render("先 /login 登录（弹浏览器扫码 / 微信 / 账号密码），再输入歌名搜索"))
+			}
 		}
 	}
 
@@ -96,12 +131,16 @@ func renderHeader(st model.Status) string {
 	return accentStyle.Render("♪ netease") + "  " + loginStatus(st)
 }
 
-// loginStatus renders the current login state: "已登录" or "请先登录".
+// loginStatus renders the login indicator: a filled dot plus the account name
+// when signed in, so it is obvious at a glance that the session stuck.
 func loginStatus(st model.Status) string {
 	if st.LoggedIn {
+		if st.Account != "" {
+			return okStyle.Render("● 已登录 · " + st.Account)
+		}
 		return okStyle.Render("● 已登录")
 	}
-	return warnStyle.Render("○ 请先登录")
+	return warnStyle.Render("○ 未登录 — 输入 /login 弹浏览器扫码")
 }
 
 // renderSearchBox renders the input as a full-width rounded box (like a chat

@@ -1,11 +1,41 @@
-# netease configuration (copy to ~/.config/netease/config.yaml)
+# netease configuration
+#
+# Location (create it there, or pass --config <path>):
+#   Linux    ~/.config/netease/config.yaml
+#   macOS    ~/Library/Application Support/netease/config.yaml
+#   Windows  %AppData%\netease\config.yaml
+#
+# Everything here has a sane default: the program runs without this file.
+
 browser:
-  type: auto              # auto | chrome | chromium | edge
-  executable_path: ""     # override the detected binary, e.g. /usr/bin/google-chrome
-  user_data_dir: ""       # empty -> ~/.local/share/netease/browser (persists login)
-  headless: false         # v1 uses a visible browser for QR login + audio
+  # auto | chrome | chromium | edge | brave
+  # Firefox cannot be driven over CDP — use backend.mode: api instead.
+  type: auto
+  executable_path: ""     # force a binary, e.g. /usr/bin/google-chrome
+  user_data_dir: ""       # empty -> <data dir>/browser (keeps you logged in)
+  headless: false         # browser mode only; headless Chrome plays audio slowly
   startup_url: "https://music.163.com/st/webplayer"
 
+backend:
+  # auto    = pick what this machine supports (browser if installed, else api)
+  # browser = automate the music.163.com web player (needs Chromium/Edge/Brave)
+  # api     = NetEaseCloudMusicApi server + native player (no browser at all)
+  mode: auto
+  base_url: "http://127.0.0.1:3000"   # api server (api mode)
+  level: "standard"       # standard | exhigh | lossless | hires | jymaster | ...
+
+  # Audio output for api mode.
+  #   auto    = prefer mpv, then ffplay (recommended)
+  #   mpv     = mpv only (best: FLAC/lossless, precise position, real pause)
+  #   ffplay  = ffplay from the ffmpeg toolchain
+  #   browser = a headless Chrome <audio> element (slow; needs Chromium)
+  player: auto
+  player_path: ""         # force a player binary, e.g. /usr/bin/mpv
+  player_args: []         # extra player args, e.g. ["--ao=alsa"] or ["--volume=80"]
+  cache_dir: ""           # empty -> <cache dir>/audio
+  prefetch: true          # download the next track while the current one plays
+
+# Local HTTP API used by the Python SDK (and scripts).
 api:
   enabled: true
   address: "127.0.0.1:8899"

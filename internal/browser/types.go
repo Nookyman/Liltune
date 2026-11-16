@@ -7,6 +7,7 @@ const (
 	KindChrome   Kind = "chrome"
 	KindChromium Kind = "chromium"
 	KindEdge     Kind = "edge"
+	KindBrave    Kind = "brave"
 )
 
 // Info describes a resolved browser binary.

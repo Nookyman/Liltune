@@ -54,6 +54,12 @@ type Controller struct {
 	searchTotal   int
 }
 
+// NeedsBrowser reports that browser mode always drives the web player.
+func (c *Controller) NeedsBrowser() bool { return true }
+
+// Close releases backend resources; the browser session is owned by the engine.
+func (c *Controller) Close() error { return nil }
+
 // NewController creates a Controller bound to a browser Manager.
 func NewController(mgr *browser.Manager, debug bool) *Controller {
 	return &Controller{

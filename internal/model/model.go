@@ -36,6 +36,7 @@ type Status struct {
 	Position float64 `json:"position"` // seconds
 	Duration float64 `json:"duration"` // seconds
 	LoggedIn bool    `json:"logged_in"`
+	Account  string  `json:"account,omitempty"` // display name of the logged-in user
 	Mode     Mode    `json:"mode"`
 }
 
@@ -44,21 +45,3 @@ type LyricLine struct {
 	Time float64 `json:"time"` // seconds
 	Text string  `json:"text"`
 }
-
-// Event is emitted on the event bus.
-type Event struct {
-	Type EventType
-	Data any
-}
-
-// EventType enumerates the kinds of events the core publishes.
-type EventType int
-
-const (
-	EventStatus EventType = iota
-	EventSearch
-	EventLogin
-	EventLyric
-	EventLog
-	EventError
-)

@@ -1,5 +1,19 @@
+# build output
 /bin/
+/dist/
 *.exe
 *.test
 *.out
+
+# local config (may contain credentials)
 config.yaml
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/

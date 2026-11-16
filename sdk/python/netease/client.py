@@ -1,8 +1,9 @@
 """MusicClient talks to the netease Go core over its local HTTP API.
 
-The SDK is deliberately dependency-free (urllib only). It never controls the
-browser itself — all state and actions flow through the Go core, so a Python
-caller shares the exact same browser and playback state as the terminal UI.
+The SDK is deliberately dependency-free (urllib only). It never spawns a
+browser or a player itself — all state and actions flow through the Go core, so
+a Python caller shares the exact same session and playback state as the
+terminal UI (whatever mode it runs in: browser or api).
 """
 
 import json

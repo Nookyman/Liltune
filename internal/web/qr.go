@@ -7,11 +7,14 @@ import (
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
-	qrcode "github.com/skip2/go-qrcode"
+
+	"netease/internal/qr"
 )
 
-// LoginQR fetches a fresh login unikey and renders the QR code as terminal
-// text. It stores the unikey so PollQRLogin can check the scan status.
+// LoginQR fetches a fresh login unikey and returns the URL to encode. The TUI
+// renders it at the terminal's current size (see internal/qr.Fit), so the code
+// adapts to the window instead of overflowing it. The unikey is stored so
+// PollQRLogin can check the scan status.
 func (c *Controller) LoginQR() (string, error) {
 	unikey, err := c.qrUnikey()
 	if err != nil {
@@ -19,11 +22,7 @@ func (c *Controller) LoginQR() (string, error) {
 	}
 	c.qrKey = unikey
 
-	qr, err := qrcode.New("https://music.163.com/login?codekey="+unikey, qrcode.Low)
-	if err != nil {
-		return "", err
-	}
-	return renderQRBitmap(qr.Bitmap()), nil
+	return qr.LoginURL(unikey), nil
 }
 
 // ensureCSRF caches the __csrf cookie from the browser, which the weapi login
@@ -135,29 +134,4 @@ func (c *Controller) setBrowserCookie(name, value string) error {
 // so the page reflects the logged-in state).
 func (c *Controller) ReloadHome() error {
 	return c.navigate("https://music.163.com/")
-}
-
-// renderQRBitmap renders a QR bitmap as compact terminal text: one module per
-// column and two modules per line, using half-block characters (█▀▄) so the
-// code stays roughly square while taking a fraction of the space.
-func renderQRBitmap(bm [][]bool) string {
-	var b strings.Builder
-	for y := 0; y < len(bm); y += 2 {
-		for x := range bm[y] {
-			top := bm[y][x]
-			bottom := y+1 < len(bm) && bm[y+1][x]
-			switch {
-			case top && bottom:
-				b.WriteString("█")
-			case top:
-				b.WriteString("▀")
-			case bottom:
-				b.WriteString("▄")
-			default:
-				b.WriteString(" ")
-			}
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
 }

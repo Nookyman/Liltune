@@ -6,7 +6,8 @@ import (
 )
 
 // TaskManager runs periodic background work: refreshing the real player status
-// and login state so the terminal stays in sync with the web page.
+// and login state (from the web page in browser mode, from the native player in
+// api mode) so the terminal stays in sync.
 type TaskManager struct {
 	cmds *CommandManager
 }

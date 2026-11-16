@@ -19,24 +19,14 @@ type StateManager struct {
 	loginQR      string
 	page         int
 	pages        int
-	rev          uint64
 }
 
 // NewStateManager returns an empty StateManager.
 func NewStateManager() *StateManager { return &StateManager{} }
 
-// Rev returns a monotonically increasing counter, bumped on every mutation.
-// Callers can use it to detect changes cheaply.
-func (s *StateManager) Rev() uint64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.rev
-}
-
 func (s *StateManager) SetStatus(st model.Status) {
 	s.mu.Lock()
 	s.status = st
-	s.rev++
 	s.mu.Unlock()
 }
 
@@ -49,7 +39,6 @@ func (s *StateManager) Status() model.Status {
 func (s *StateManager) SetResults(r []model.Song) {
 	s.mu.Lock()
 	s.results = r
-	s.rev++
 	s.mu.Unlock()
 }
 
@@ -64,7 +53,6 @@ func (s *StateManager) Results() []model.Song {
 func (s *StateManager) SetLyrics(l []model.LyricLine) {
 	s.mu.Lock()
 	s.lyrics = l
-	s.rev++
 	s.mu.Unlock()
 }
 
@@ -79,7 +67,6 @@ func (s *StateManager) Lyrics() []model.LyricLine {
 func (s *StateManager) SetLyricVisible(v bool) {
 	s.mu.Lock()
 	s.lyricVisible = v
-	s.rev++
 	s.mu.Unlock()
 }
 
@@ -93,7 +80,6 @@ func (s *StateManager) LyricVisible() bool {
 func (s *StateManager) SetMessage(msg string) {
 	s.mu.Lock()
 	s.message = msg
-	s.rev++
 	s.mu.Unlock()
 }
 
@@ -108,7 +94,6 @@ func (s *StateManager) Message() string {
 func (s *StateManager) SetLoginQR(qr string) {
 	s.mu.Lock()
 	s.loginQR = qr
-	s.rev++
 	s.mu.Unlock()
 }
 
@@ -124,7 +109,6 @@ func (s *StateManager) SetPage(page, pages int) {
 	s.mu.Lock()
 	s.page = page
 	s.pages = pages
-	s.rev++
 	s.mu.Unlock()
 }
 
