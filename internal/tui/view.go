@@ -52,9 +52,6 @@ func (m *Model) View() string {
 	if m.loginPrompt != nil {
 		return m.renderLoginPrompt()
 	}
-	if url := m.engine.State.LoginQR(); url != "" {
-		return m.renderLoginModal(url)
-	}
 	w, h := m.screenSize()
 	return fitScreen(m.renderMain(h), w, h-1)
 }

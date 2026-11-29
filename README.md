@@ -1,93 +1,56 @@
 # netease — 网易云音乐终端播放器
 
-一个 Go 写的终端网易云播放器：搜索、播放、歌词、扫码登录，跑在 Linux / macOS / Windows 上。
-支持两种工作模式，**下完就能用**，不需要折腾环境：
+一个 Go 写的终端网易云播放器：搜索、播放、歌词、浏览器登录，跑在 Linux / macOS / Windows 上。
 
-- **browser 模式**：内置 chromedp，自动驱动你机器上已装的 Chrome / Chromium / Edge / Brave 打开网易云网页播放。
-- **api 模式**：从 NetEaseCloudMusicApi 服务取数据，用本机的 mpv / ffplay 出声 —— **完全不需要浏览器**（只装了 Firefox 也能用），并且先把音轨缓存到本地再播，进度与音频时钟 1:1。
+它**直接和 music.163.com 通信**（搜索 / 取播放地址 / 歌词 / 登录），用本机 **mpv 或 ffplay** 出声。**不需要浏览器，也不需要另外跑 API 服务**，无头虚拟机、只装了 Firefox 的机器都能用。
 
-默认是 `auto`：有 Chromium 系浏览器就用 browser 模式（开箱即用），没有但装了 mpv/ffplay 且本地有 API 服务就用 api 模式。
-
-> 本程序不实现音频解码、不代理/上传歌曲、不绕过版权或 DRM（api 模式的「解灰」由 API 服务自行提供，默认关闭）。
+> 本程序不实现音频解码、不代理/上传歌曲、不绕过版权或 DRM。受版权/地区限制、需要会员的歌会提示「拿不到可播放地址」，换一首即可。
 
 ## 快速开始
 
-1. 下载对应平台的压缩包（`netease-linux-amd64.tar.gz` / `netease-darwin-arm64.tar.gz` / `netease-windows-amd64.zip` …）并解压。
-2. 直接运行：
+1. 下载对应平台的压缩包并解压（或从源码构建，见下）。
+2. 解压后运行**一键安装脚本**，自动检测系统并装好音频解码器（mpv）：
+   ```bash
+   ./install.sh             # Linux / macOS（自动用 apt / brew 装 mpv）
+   .\install.ps1            # Windows（自动用 winget / choco / scoop 装 mpv）
+   ```
+   （也可以手动装：`sudo apt install mpv` / `brew install mpv` / `winget install shinchiro.mpv`。只要系统里有 mpv 或 ffplay，程序都会自动找到。）
+3. 运行：
    ```bash
    ./netease                # Linux / macOS
    netease.exe              # Windows（双击或在终端里运行）
    ```
-3. 在 TUI 里输入 `/login` 登录（下面四种方式任选），然后直接输入歌名回车播放。
+4. **首次运行会自动打开浏览器登录页**，在浏览器里登录网易云（扫码/手机号/微信都行），登录成功后自动回到终端，然后直接输入歌名回车播放。
 
-首次运行不需要任何配置文件：程序会把配置、缓存、登录态放到各平台的标准目录（见下表），并在启动时打印本次选中的模式与实际使用的播放器/浏览器。
+登录态会保存到本地数据目录，**一次登录、重启后保持**（下次启动自动登录，不再弹窗）。
+
+首次运行不需要任何配置文件：程序会把配置、缓存、登录态放到各平台的标准目录，并在启动时打印本次使用的播放器。
 
 首次运行的系统提示（未签名的开源二进制，属正常现象）：
 
-- macOS：`xattr -d com.apple.quarantine ./netease`（或在「系统设置 → 隐私与安全性」里允许）
+- macOS：`xattr -d com.apple.quarantine ./netease`
 - Windows：SmartScreen 提示时点「更多信息 → 仍要运行」
 
-## 登录方式（四选一）
+## 登录方式（登录一次，长期保持）
 
-| 命令 | 说明 | 适合 |
-|---|---|---|
-| `/login` | 终端二维码。**网易云 App 或微信**都能扫：二维码里带 `chainId`，微信扫会在微信内置浏览器里打开登录页，登录完终端自动继续 | 手机在手边 |
-| `/login password` | 弹窗输入账号（手机号/邮箱）+ 明文密码，**密码不回显、不进 shell 历史** | VS Code / 远程终端里打字 |
-| `/login password <账号> <密码>` | 一条命令直接登录，便于脚本（但密码会留在历史里） | 自动化 |
-| `/login browser` | 打开一个真实浏览器窗口，在里面用手机号/密码/微信/扫码随便哪种方式登录，登录成功后终端自动导入会话 | 想用浏览器登录、或在电脑上用微信 |
-| `/login cookie MUSIC_U=...` | 粘贴浏览器 DevTools 里 music.163.com 的 `MUSIC_U` | 已有现成 cookie |
+**默认：浏览器自动登录。** 启动时若未登录，程序会自动打开一个浏览器窗口，你在里面登录网易云（网易云 App 扫码 / 微信 / 手机号密码都行），登录成功后程序自动读取登录态并保存，下次启动直接进入、不再弹窗。
 
-扫码后终端会自动等待并在登录成功时清掉二维码；二维码 2 分钟过期，过期后重新 `/login` 即可（每次都会申请一个全新的 key）。
-登录态保存在各平台的数据目录里，重启后保持。
+| 命令 | 说明 |
+|---|---|
+| `/login` | 打开浏览器登录页（重新登录 / 切换账号） |
+| `/login password [账号 密码]` | 账号密码登录（不带参数弹出输入框，密码不回显） |
+| `/login cookie MUSIC_U=...` | 粘贴浏览器里的 `MUSIC_U` cookie（兜底，一般用不到） |
 
-## 运行模式怎么选
-
-```bash
-netease                  # auto：按本机条件自动选（推荐）
-netease --mode api       # 强制 api 模式（需要 API 服务 + mpv/ffplay）
-netease --mode browser   # 强制 browser 模式（需要 Chromium 系浏览器；http/web 是同义写法）
-netease --api-only       # 只跑本地 HTTP API（127.0.0.1:8899），给脚本 / Python SDK 用
-netease --version
-```
-
-| | browser 模式 | api 模式 |
-|---|---|---|
-| 需要 | Chrome / Chromium / Edge / Brave | NetEaseCloudMusicApi 服务 + mpv（或 ffplay） |
-| 出声方式 | 浏览器网页播放器 | 本机播放器播本地缓存文件 |
-| 依赖浏览器 | 是（必须是 Chromium 系，Firefox 不支持 CDP） | 否 |
-| 音质/稳定性 | 取决于网页播放器 | 更高（可 `lossless`），进度与音频严格同步 |
-| 适合 | 只是想听歌、机器上有 Chrome | 想更稳、更省资源、没有 Chrome |
-
-两种模式的命令完全一致（`/search`、`/play`、`/lyric`、`/login` …），随时用 `--mode` 切换，不用改配置。
-
-### api 模式的两步准备
-
-```bash
-# 1) 一个 NetEaseCloudMusicApi 服务（本机或局域网任意一台机器）
-cd api-enhanced && pnpm i && PORT=3000 node app.js
-
-# 2) 一个原生播放器
-#    macOS:  brew install mpv
-#    Linux:  sudo apt install mpv   （或 ffmpeg，自带 ffplay）
-#    Windows: winget install mpv    （或 choco install ffmpeg）
-```
-
-服务不在本机时改 `backend.base_url`（例如 `http://192.168.1.10:3000`）。播放器路径不在 PATH 里就设 `backend.player_path`。
-
-## 文件放在哪
-
-| 内容 | Linux | macOS | Windows |
-|---|---|---|---|
-| 配置 | `~/.config/netease/config.yaml` | `~/Library/Application Support/netease/config.yaml` | `%AppData%\netease\config.yaml` |
-| 登录态 / 数据库 / 浏览器配置 | `~/.local/share/netease/`（升级沿用旧路径） | `~/Library/Application Support/netease/data/` | `%AppData%\netease\data\` |
-| 音轨缓存 | `~/.cache/netease/audio/` | `~/Library/Caches/netease/audio/` | `%LocalAppData%\netease\audio\` |
-
-`--config <path>` 可以指定任意配置文件；`NETEASE_MODE=api|browser` 环境变量等价于 `--mode`。
+> 说明：
+> - 登录态保存在本地数据目录的 `ncm_cookie` 文件里，重启后自动读取。
+> - 浏览器登录需要一个 Chrome / Edge / Chromium / Brave 浏览器（Windows 自带 Edge）。
+> - 网易云现在基本**必须登录才能播放**，且部分歌曲受版权/地区限制。
+> - 网易云现在基本**必须登录才能播放**，且部分歌曲受版权/地区限制。
 
 ## 命令与快捷键
 
 ```text
-/login [账号 密码]   登录（默认二维码，或账号+密码）
+/login [账号 密码]   登录（默认打开浏览器登录页）
 /search 晴天         搜索歌曲
 /play 1              播放第 1 个搜索结果
 /pause | /resume | /stop
@@ -101,54 +64,55 @@ cd api-enhanced && pnpm i && PORT=3000 node app.js
 ```
 
 `空格`=播放/暂停，`←/→`=上一首/下一首，`↑/↓`=选择，`[`/`]`=翻页，`l`=歌词，`Ctrl+C`=退出。
-扫码弹窗按终端大小自适应，扫码成功会自动消失；`Esc` 取消登录。
 
 ## 配置
 
 完整示例见 `config.yaml.example`。常用项：
 
 ```yaml
-browser:
-  type: auto          # auto | chrome | chromium | edge | brave
-  headless: false     # browser 模式；无头 Chrome 的音频时钟偏慢，桌面环境建议 false
 backend:
-  mode: auto          # auto | api | browser
-  base_url: "http://127.0.0.1:3000"   # api 模式的服务地址
   level: standard     # standard | exhigh | lossless | hires | jymaster
-  player: auto        # auto | mpv | ffplay | browser
-  player_path: ""     # 指定播放器可执行文件
+  player: auto        # auto | mpv | ffplay
+  player_path: ""     # 指定播放器可执行文件，如 /usr/bin/mpv
   player_args: []     # 追加参数，如 ["--ao=alsa"]
   cache_dir: ""       # 空 = 系统缓存目录/netease/audio
   prefetch: true      # 预下载下一首
-api:
-  enabled: true
-  address: "127.0.0.1:8899"   # 本地 HTTP API（Python SDK 用）
 ```
+
+## 文件放在哪
+
+| 内容 | Linux | macOS | Windows |
+|---|---|---|---|
+| 配置 | `~/.config/netease/config.yaml` | `~/Library/Application Support/netease/config.yaml` | `%AppData%\netease\config.yaml` |
+| 登录态 / 数据库 | `~/.local/share/netease/`（或 `~/.config/netease/data/`） | `~/Library/Application Support/netease/data/` | `%AppData%\netease\data\` |
+| 音轨缓存 | `~/.cache/netease/audio/` | `~/Library/Caches/netease/audio/` | `%LocalAppData%\netease\audio\` |
+
+`--config <path>` 可以指定任意配置文件。
 
 ## 从源码构建
 
 ```bash
 make build        # 当前平台 -> bin/netease
 make build-all    # 交叉编译 linux/darwin/windows（amd64+arm64）
-make release      # 生成 dist/ 下的发布压缩包
+make release      # 生成 dist/ 下的发布压缩包（含安装脚本）
 make check        # gofmt + vet + test + 跨平台编译检查
 make install      # 安装到 ~/.local/bin/netease
 ```
 
-全部依赖都是纯 Go（SQLite、CDP 客户端均不需要 cgo），所以 `CGO_ENABLED=0` 即可跨平台编译，无需各平台的构建机。
+全部依赖都是纯 Go（SQLite 等均不需要 cgo），所以 `CGO_ENABLED=0` 即可跨平台编译。
 
 ## 常见问题
 
 **没有声音 / 听不到**
-- browser 模式：确认用的是 Chromium 系浏览器、且不是无头（`--headless` 会静音或变慢）；无头 Chrome 的音频时钟只有约 0.5 倍速。
-- api 模式：`netease --mode api` 启动日志会打印 `audio: <player> player, cache ...`；确认 mpv/ffplay 能被找到（`backend.player_path` 可强制指定）。
+- 启动日志会打印 `audio: mpv player` 或 `audio: ffplay player`；确认 mpv/ffplay 能被找到（`backend.player_path` 可强制指定）。
+- 推荐 mpv（FLAC/无损、精确进度、真正的暂停）；Windows 上 ffplay 无法暂停，请优先用 mpv。
 
-**听起来卡顿/慢放，和播放器无关**
+**听起来卡顿/慢放（常见于虚拟机）**
 ```bash
 ffplay -nodisp -autoexit some.mp3          # 3 秒的素材是否 3 秒放完？
 go test ./internal/audio -run TestAudioDevicePace -v
 ```
-如果设备本身只有 0.2~0.8 倍速，问题在操作系统/声卡（常见于虚拟机：声卡是模拟的，且 buffer 太小）。Linux 上可给 PipeWire 加大 ALSA 周期：
+如果设备本身只有 0.2~0.8 倍速，问题在操作系统/声卡（虚拟机声卡是模拟的、buffer 太小）。Linux 上可给 PipeWire 加大 ALSA 周期：
 ```ini
 # ~/.config/wireplumber/wireplumber.conf.d/51-big-period.conf
 monitor.alsa.rules = [
@@ -158,25 +122,25 @@ monitor.alsa.rules = [
 ```
 然后 `systemctl --user restart wireplumber pipewire pipewire-pulse`。
 
-**只有 Firefox / 不想装 Chrome**
-用 api 模式，全程不需要浏览器。
-
-**搜索没结果或登录失败**
-网易云接口只对国内网络稳定；用 api 模式时可在 API 服务侧配代理。
+**登录失败 / 搜索没结果**
+- 网易云接口只对国内网络稳定；境外网络请在系统层面配代理。
+- 浏览器登录需要一个 Chrome / Edge / Chromium / Brave（Windows 自带 Edge）。
+- 兜底：用浏览器登录 music.163.com，从 DevTools 里复制 `MUSIC_U`，然后 `/login cookie MUSIC_U=...`。
 
 ## 项目结构
 
 ```
-cmd/netease       程序入口（模式选择、配置、装配）
-internal/browser  浏览器探测与 chromedp 会话
-internal/web      browser 模式：驱动 music.163.com
-internal/ncm      api 模式：NetEaseCloudMusicApi 客户端
+cmd/netease       程序入口（配置、装配、启动、自动登录）
+internal/direct   直连 music.163.com 的客户端（weapi 加密 + 公开接口）
+internal/ncm      音乐源控制器（搜索/播放/队列/歌词/登录/喜欢）
+internal/browser  浏览器探测 + chromedp 登录页驱动
 internal/audio    本地播放器（mpv IPC / ffplay）+ 音轨缓存
 internal/core     引擎、状态、命令层、事件总线
-internal/tui      Bubble Tea 界面（含扫码弹窗）
-internal/qr       终端二维码渲染（按窗口大小自适应）
+internal/tui      Bubble Tea 界面
 internal/config   配置与各平台目录
 internal/api      本地 HTTP API（Python SDK 入口）
+install.sh        Linux/macOS 一键安装脚本（自动装 mpv）
+install.ps1       Windows 一键安装脚本（自动装 mpv）
 sdk/python        无第三方依赖的 Python SDK
 ```
 

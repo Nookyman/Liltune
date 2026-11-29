@@ -10,11 +10,8 @@ import (
 )
 
 // ErrNotFound reports that no supported (Chromium-based) browser is installed.
-// Firefox cannot be driven over CDP, hence API mode is the way to run without
-// Chrome.
-var ErrNotFound = errors.New("no Chromium-based browser found " +
-	"(install Chrome, Chromium, Edge or Brave, set browser.executable_path, " +
-	"or use backend.mode: api with a native player such as mpv/ffplay)")
+var ErrNotFound = errors.New("没有找到 Chrome / Edge / Chromium / Brave 浏览器：" +
+	"请安装其中一个（Windows 自带 Edge），或设置 browser.executable_path 指定浏览器路径")
 
 // candidate describes a supported browser family: bins are looked up on PATH,
 // paths are absolute install locations that PATH misses (GUI app bundles).
@@ -73,18 +70,17 @@ func Resolve(preferred, explicitPath string) (*Info, error) {
 	preferred = strings.ToLower(strings.TrimSpace(preferred))
 	if preferred != "" && preferred != "auto" {
 		if preferred == "firefox" {
-			return nil, fmt.Errorf("Firefox cannot be automated over CDP: use backend.mode: api " +
-				"with a native player (mpv/ffplay), or install Chrome/Chromium/Edge/Brave")
+			return nil, fmt.Errorf("Firefox 无法通过 CDP 驱动，请安装 Chrome / Edge / Chromium / Brave")
 		}
 		for _, c := range candidates {
 			if string(c.kind) == preferred {
 				if p := firstExisting(c); p != "" {
 					return &Info{Kind: c.kind, Path: p, Name: c.name}, nil
 				}
-				return nil, fmt.Errorf("preferred browser %q not found; install it or set browser.executable_path", preferred)
+				return nil, fmt.Errorf("指定的浏览器 %q 未找到，请安装或设置 browser.executable_path", preferred)
 			}
 		}
-		return nil, fmt.Errorf("unknown browser type %q (want auto|chrome|chromium|edge|brave)", preferred)
+		return nil, fmt.Errorf("未知的浏览器类型 %q（可选 auto|chrome|chromium|edge|brave）", preferred)
 	}
 
 	for _, c := range candidates {

@@ -1,27 +1,19 @@
-// Command netease is the terminal player for NetEase Cloud Music.
+// Command netease is a terminal player for NetEase Cloud Music.
 //
-// It runs in two modes:
-//
-//	api     — data (search/urls/lyrics/login) comes from a NetEaseCloudMusicApi
-//	          server; audio is played by a native player (mpv/ffplay), so no
-//	          browser is needed at all.
-//	browser — chromedp drives music.163.com in a Chromium-based browser.
-//
-// The mode can be chosen per run with --mode, or left as "auto" to pick
-// whatever this machine supports.
+// It talks to music.163.com directly (search, song URLs, lyrics, login) and
+// plays audio through a native player (mpv/ffplay). No browser and no separate
+// API server are needed.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
-	"net"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -31,6 +23,9 @@ import (
 	"netease/internal/browser"
 	"netease/internal/config"
 	"netease/internal/core"
+	"netease/internal/direct"
+	"netease/internal/ncm"
+	"netease/internal/player"
 	"netease/internal/store"
 	"netease/internal/tui"
 )
@@ -40,10 +35,7 @@ var version = "dev"
 
 func main() {
 	configPath := flag.String("config", "", "path to config.yaml (default: OS config dir)")
-	mode := flag.String("mode", "", "backend mode: auto | api | browser (overrides the config file)")
-	browserType := flag.String("browser", "", "browser type: auto | chrome | chromium | edge | brave")
 	apiOnly := flag.Bool("api-only", false, "run only the local HTTP API (no terminal UI)")
-	headless := flag.Bool("headless", false, "force a headless browser (browser mode)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = usage
 	flag.Parse()
@@ -57,23 +49,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
-	if *headless {
-		cfg.Browser.Headless = true
-	}
-	if *browserType != "" {
-		cfg.Browser.Type = *browserType
-	}
-	// --mode wins over the config file; the env var is handy for launchers.
-	if *mode == "" {
-		*mode = os.Getenv("NETEASE_MODE")
-	}
-	if *mode != "" {
-		norm := config.NormalizeMode(*mode)
-		if norm == "" {
-			log.Fatalf("invalid --mode %q (want auto|api|browser; http/web are aliases of browser)", *mode)
-		}
-		cfg.Backend.Mode = norm
-	}
 
 	configDir, dataDir, cacheDir := config.Paths()
 	for _, dir := range []string{configDir, dataDir, cacheDir} {
@@ -81,19 +56,39 @@ func main() {
 			log.Printf("warning: cannot create %s: %v", dir, err)
 		}
 	}
-
-	// What does this machine actually have?
-	info, browserErr := browser.Resolve(cfg.Browser.Type, cfg.Browser.ExecutablePath)
-	players := audio.Available()
-	hasServer := probeServer(cfg.Backend.BaseURL)
-
-	resolved := cfg.ResolveMode(info != nil, len(players) > 0, hasServer)
-	if err := explainSetup(resolved, info, browserErr, players, hasServer, cfg, cfgFile); err != nil {
-		log.Fatalf("%v", err)
+	if cfgFile == "" {
+		log.Printf("no config file yet; defaults are in use (create %s to customise)",
+			filepath.Join(configDir, "config.yaml"))
+	} else {
+		log.Printf("config: %s", cfgFile)
 	}
-	cfg.Backend.Mode = resolved
 
-	// Optional persistence. Failure is not fatal.
+	// Audio output: a native player is required (mpv recommended, or ffplay).
+	pl, err := audio.Resolve(audio.Options{
+		Player: cfg.Backend.Player,
+		Path:   cfg.Backend.PlayerPath,
+		Args:   cfg.Backend.PlayerArgs,
+	})
+	if err != nil {
+		if errors.Is(err, audio.ErrNoPlayer) {
+			log.Fatalf("未找到音频播放器：请安装 mpv（推荐）或 ffmpeg/ffplay。\n" +
+				"  Linux/Windows 可直接运行仓库里的 install.sh / install.ps1 自动安装；\n" +
+				"  或手动：sudo apt install mpv  /  winget install mpv")
+		}
+		log.Fatalf("audio player: %v", err)
+	}
+	log.Printf("audio: %s player", pl.Name())
+
+	cacheDirAudio := cfg.Backend.CacheDir
+	if cacheDirAudio == "" {
+		cacheDirAudio = filepath.Join(cacheDir, "audio")
+	}
+	cache, err := audio.NewCache(cacheDirAudio)
+	if err != nil {
+		log.Fatalf("audio cache: %v", err)
+	}
+
+	// Optional persistence (queue, login cookie). Failure is not fatal.
 	var st *store.Store
 	if db, err := store.Open(filepath.Join(dataDir, "netease.db")); err != nil {
 		log.Printf("warning: store unavailable: %v", err)
@@ -102,14 +97,48 @@ func main() {
 		defer st.Close()
 	}
 
-	engine, err := core.NewEngine(cfg, info, dataDir, cacheDir)
-	if err != nil {
-		log.Fatalf("init engine: %v", err)
+	queue := player.NewQueue()
+	ctrl := ncm.NewController(cfg.Backend.Level, filepath.Join(dataDir, "ncm_cookie"), cfg.Debug, queue, direct.NewClient())
+	ctrl.ConfigureAudio(pl, cache, cfg.Backend.Prefetch)
+
+	// 启动时自动登录：已登录直接进入；未登录则自动弹出浏览器登录页，登录成功后
+	// 自动保存登录态，下次启动直接进入（不再要求扫码或手动复制 cookie）。
+	if ok, err := ctrl.IsLoggedIn(); err != nil || !ok {
+		log.Printf("未登录：正在打开浏览器登录页，请在浏览器里完成登录...")
+		info, err := browser.Resolve("auto", "")
+		if err != nil {
+			log.Fatalf("自动登录需要 Chrome/Edge 浏览器（%v）。请安装一个后重试，或用 /login cookie 手动登录", err)
+		}
+		mgr := browser.NewManager(info, false, filepath.Join(dataDir, "browser"), cfg.Debug)
+		loginCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		cookie, lerr := browser.Login(loginCtx, mgr, 5*time.Minute)
+		cancel()
+		mgr.Close()
+		if lerr != nil {
+			log.Fatalf("浏览器登录失败: %v", lerr)
+		}
+		if err := ctrl.ImportCookie(cookie); err != nil {
+			log.Fatalf("登录 cookie 无效: %v", err)
+		}
+		log.Printf("登录成功，登录态已保存，下次启动自动登录 ✓")
 	}
+
+	engine := core.NewEngine(cfg, ctrl, queue)
 	if st != nil {
 		engine.SetStore(st)
 		engine.RestoreQueue()
 	}
+
+	// 让 /login 命令也能触发浏览器登录（默认启动时已自动处理登录）。
+	engine.Cmds.SetBrowserLogin(func(ctx context.Context, timeout time.Duration) (string, error) {
+		info, err := browser.Resolve("auto", "")
+		if err != nil {
+			return "", err
+		}
+		mgr := browser.NewManager(info, false, filepath.Join(dataDir, "browser"), cfg.Debug)
+		defer mgr.Close()
+		return browser.Login(ctx, mgr, timeout)
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -146,81 +175,6 @@ func main() {
 	}
 }
 
-// explainSetup logs what the app is about to do and returns an error when the
-// chosen mode cannot work on this machine, with the fix in the message.
-func explainSetup(mode string, info *browser.Info, browserErr error, players []string,
-	hasServer bool, cfg *config.Config, cfgFile string) error {
-
-	browserDesc := "none"
-	if info != nil {
-		browserDesc = fmt.Sprintf("%s (%s)", info.Name, info.Path)
-	}
-	playerDesc := "none"
-	if len(players) > 0 {
-		playerDesc = strings.Join(players, "/")
-	}
-	serverDesc := "unreachable"
-	if hasServer {
-		serverDesc = cfg.Backend.BaseURL
-	}
-	log.Printf("mode=%s · player=%s · server=%s · browser=%s", mode, playerDesc, serverDesc, browserDesc)
-	if cfgFile == "" {
-		log.Printf("no config file yet; defaults are in use (create %s to customise)",
-			filepath.Join(mustConfigDir(), "config.yaml"))
-	} else {
-		log.Printf("config: %s", cfgFile)
-	}
-
-	switch mode {
-	case "api":
-		if len(players) == 0 {
-			if info == nil {
-				return fmt.Errorf("api mode needs a native player (mpv/ffplay) or a Chromium browser as audio sink: install mpv or ffmpeg (ffplay), or run with --mode browser")
-			}
-			log.Printf("warning: no native player found — audio falls back to the Chrome <audio> sink (slower; headless Chrome plays at ~half speed)")
-		}
-		if !hasServer {
-			log.Printf("warning: no NetEaseCloudMusicApi server at %s — start one with "+
-				"`cd api-enhanced && PORT=3000 node app.js`, or set backend.base_url", cfg.Backend.BaseURL)
-		}
-	case "browser":
-		if info == nil {
-			if browserErr != nil {
-				log.Printf("browser: %v", browserErr)
-			}
-			return fmt.Errorf("browser mode needs Chrome/Chromium/Edge/Brave: %w", browser.ErrNotFound)
-		}
-	default:
-		return fmt.Errorf("no usable setup found: install a Chromium browser for browser mode " +
-			"(simplest), or install mpv/ffplay and run a NetEaseCloudMusicApi server for api mode")
-	}
-	return nil
-}
-
-// probeServer reports whether an HTTP service answers at baseURL (fast TCP
-// probe only; the API is queried for real by the backend).
-func probeServer(baseURL string) bool {
-	u, err := url.Parse(baseURL)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	host := u.Host
-	if u.Port() == "" {
-		host = net.JoinHostPort(u.Hostname(), "80")
-	}
-	conn, err := net.DialTimeout("tcp", host, 400*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
-}
-
-func mustConfigDir() string {
-	d, _, _ := config.Paths()
-	return d
-}
-
 func usage() {
 	out := flag.CommandLine.Output()
 	fmt.Fprintf(out, `netease %s — NetEase Cloud Music in your terminal
@@ -228,21 +182,13 @@ func usage() {
 Usage:
   netease [flags]
 
-Modes (music source + audio output):
-  api      use a NetEaseCloudMusicApi server, play with mpv/ffplay (no browser)
-  browser  drive music.163.com in Chrome/Chromium/Edge/Brave (driver built in)
-  auto     pick the best working option for this machine (default)
-
 Flags:
 `, version)
 	flag.PrintDefaults()
 	fmt.Fprintf(out, `
 Examples:
-  netease                     # auto: browser if Chrome exists, else api
-  netease --mode api          # force API mode (needs an API server + mpv/ffplay)
-  netease --mode browser      # force browser mode (needs Chrome/Chromium/Edge/Brave)
-  netease --mode http         # same as --mode browser
-  netease --api-only          # headless HTTP API on %s for scripts/SDKs
+  netease                  # start the terminal UI
+  netease --api-only       # headless HTTP API on %s for scripts/SDKs
   netease --version
 `, "127.0.0.1:8899")
 }

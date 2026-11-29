@@ -22,22 +22,33 @@ build-all:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/netease-windows-amd64.exe  ./cmd/netease
 	CGO_ENABLED=0 GOOS=windows GOARCH=arm64 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/netease-windows-arm64.exe  ./cmd/netease
 
-# Release archives: .zip for Windows when zip(1) exists, .tar.gz everywhere
-# otherwise (Windows 10+ ships tar.exe, so tgz works there too).
+# Release archives: each platform tarball/zip carries the binary, the one-shot
+# install script (auto-detects the OS and installs mpv) plus the README/config.
+# .zip for Windows when zip(1) exists, .tar.gz otherwise (Windows 10+ ships
+# tar.exe, so tgz works there too).
 .PHONY: release
 release: build-all
 	@mkdir -p $(DIST)
 	@for t in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do \
-		tar -C bin -czf "$(DIST)/netease-$$t.tar.gz" "netease-$$t" ; \
+		mkdir -p "$(DIST)/stage-$$t" ; \
+		cp "bin/netease-$$t" "$(DIST)/stage-$$t/netease" ; \
+		cp install.sh README.md config.yaml.example "$(DIST)/stage-$$t/" ; \
+		chmod +x "$(DIST)/stage-$$t/netease" "$(DIST)/stage-$$t/install.sh" ; \
+		tar -C "$(DIST)/stage-$$t" -czf "$(DIST)/netease-$$t.tar.gz" . ; \
+		rm -rf "$(DIST)/stage-$$t" ; \
 	done
 	@for t in windows-amd64 windows-arm64; do \
+		mkdir -p "$(DIST)/stage-$$t" ; \
+		cp "bin/netease-$$t.exe" "$(DIST)/stage-$$t/netease.exe" ; \
+		cp install.ps1 README.md config.yaml.example "$(DIST)/stage-$$t/" ; \
 		if command -v zip >/dev/null 2>&1; then \
-			(cd bin && zip -q -j "../$(DIST)/netease-$$t.zip" "netease-$$t.exe") ; \
+			(cd "$(DIST)/stage-$$t" && zip -q -r "../netease-$$t.zip" .) ; \
 		else \
-			tar -C bin -czf "$(DIST)/netease-$$t.tar.gz" "netease-$$t.exe" ; \
+			tar -C "$(DIST)/stage-$$t" -czf "$(DIST)/netease-$$t.tar.gz" . ; \
 		fi ; \
+		rm -rf "$(DIST)/stage-$$t" ; \
 	done
-	@cp config.yaml.example README.md $(DIST)/
+	@cp config.yaml.example README.md install.sh install.ps1 $(DIST)/
 	@ls -lh $(DIST)
 
 # Prove the tree still cross-compiles (catches accidental unix-only code).

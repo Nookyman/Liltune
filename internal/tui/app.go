@@ -28,9 +28,6 @@ type Model struct {
 	loading    bool
 	loadingMsg string
 
-	qrVisible bool      // last rendered state of the login popup
-	qrSince   time.Time // when the current QR was requested (for the wait timer)
-
 	// Account/password login prompt (nil when closed). Opened by
 	// "/login password" so the password never reaches the shell history.
 	loginPrompt *loginPrompt
@@ -80,26 +77,9 @@ type tickMsg time.Time
 // commandDoneMsg is sent when an asynchronous command finishes.
 type commandDoneMsg struct{}
 
-// Update handles messages and forces a full repaint whenever the login popup
-// appears or disappears: the popup replaces the whole screen with a different
-// height, and repainting from scratch guarantees that neither the previous
-// frame's text shows above the code nor QR fragments stay behind after login.
+// Update handles messages and delegates to the inner update loop.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	next, cmd := m.update(msg)
-	showing := m.engine.State.LoginQR() != ""
-	if showing != m.qrVisible {
-		m.qrVisible = showing
-		if showing {
-			m.qrSince = time.Now()
-		} else {
-			m.qrSince = time.Time{}
-		}
-		if cmd == nil {
-			return next, tea.ClearScreen
-		}
-		return next, tea.Batch(cmd, tea.ClearScreen)
-	}
-	return next, cmd
+	return m.update(msg)
 }
 
 // update handles key events, the ticker and window resizes.
@@ -126,18 +106,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if m.loginPrompt != nil {
 			return m.updateLoginPrompt(msg)
-		}
-		// The login popup owns the keyboard while it is open: Ctrl+C still
-		// quits, Esc cancels the login, everything else is ignored so stray
-		// typing cannot corrupt the pending QR session.
-		if m.engine.State.LoginQR() != "" {
-			switch msg.Type {
-			case tea.KeyCtrlC:
-				return m, tea.Quit
-			case tea.KeyEsc:
-				m.engine.Cmds.CancelQRLogin()
-			}
-			return m, nil
 		}
 		switch msg.Type {
 		case tea.KeyCtrlC, tea.KeyEsc:
@@ -255,6 +223,11 @@ func (m *Model) exec(line string) tea.Cmd {
 	if line == "" {
 		return nil
 	}
+	// 翻页命令防抖：上一个命令还在执行时忽略新的翻页，避免「疯狂切换页数」
+	// 产生大量并发请求，把搜索/切歌都卡在队列后面，还反复报「已到最后一页」。
+	if isPageCmd(line) && m.loading {
+		return nil
+	}
 	if isSearchOrPageCmd(line) {
 		m.cursor = 0
 	}
@@ -292,7 +265,6 @@ func (m *Model) openLoginPrompt() {
 	m.passInput.SetValue("")
 	m.userInput.Focus()
 	m.passInput.Blur()
-	m.engine.State.SetLoginQR("")
 }
 
 // updateLoginPrompt drives the two-step credential prompt.
@@ -358,6 +330,17 @@ func isSearchOrPageCmd(line string) bool {
 	return false
 }
 
+// isPageCmd reports whether the command is a page flip (next/previous page).
+func isPageCmd(line string) bool {
+	l := strings.ToLower(line)
+	for _, p := range []string{"/more", "/nextpage", "/next-page", "/prevpage", "/prev-page"} {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func loadingLabel(line string) string {
 	switch {
 	case strings.HasPrefix(line, "/search"):
@@ -366,8 +349,6 @@ func loadingLabel(line string) string {
 		return "切歌中"
 	case strings.HasPrefix(line, "/next"), strings.HasPrefix(line, "/previous"), strings.HasPrefix(line, "/prev"):
 		return "切歌中"
-	case strings.HasPrefix(line, "/login browser"):
-		return "等待浏览器登录（在浏览器窗口里完成后自动继续）"
 	case strings.HasPrefix(line, "/login"):
 		return "登录中"
 	default:

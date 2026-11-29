@@ -9,10 +9,12 @@ import (
 	"sync"
 
 	cdpbrowser "github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 )
 
-// Manager launches and owns a Chromium-family browser session over CDP.
+// Manager launches and owns one Chromium-family browser session over CDP. It is
+// used only to show the NetEase login page and read back the session cookie.
 type Manager struct {
 	mu       sync.Mutex
 	info     *Info
@@ -30,8 +32,8 @@ func NewManager(info *Info, headless bool, userDataDir string, debug bool) *Mana
 	return &Manager{info: info, headless: headless, userDataDir: userDataDir, debug: debug}
 }
 
-// Start launches the browser and returns a chromedp context bound to it.
-// A dedicated user-data-dir preserves the login session across runs.
+// Start launches the browser and returns a chromedp context bound to it. A
+// dedicated user-data-dir preserves the login session across runs.
 func (m *Manager) Start(parent context.Context) (context.Context, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -55,15 +57,11 @@ func (m *Manager) startLocked(parent context.Context) (context.Context, error) {
 		chromedp.UserDataDir(m.userDataDir),
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
-		// Hide the automation flag so the site behaves like a normal browser.
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
-		// Allow media autoplay without a prior user gesture.
-		chromedp.Flag("autoplay-policy", "no-user-gesture-required"),
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
 	}
 	if m.headless {
-		// The new headless mode keeps audio output working.
 		opts = append(opts, chromedp.Flag("headless", "new"))
 	} else {
 		opts = append(opts, chromedp.WindowSize(1280, 900))
@@ -71,8 +69,6 @@ func (m *Manager) startLocked(parent context.Context) (context.Context, error) {
 
 	allocCtx, allocCancel := chromedp.NewExecAllocator(parent, opts...)
 
-	// chromedp logs protocol-unmarshal noise by default (our cdproto predates
-	// the newest Chrome CDP fields). Use a no-op logger unless debug is on.
 	logf := func(string, ...interface{}) {}
 	if m.debug {
 		logf = log.Printf
@@ -85,45 +81,6 @@ func (m *Manager) startLocked(parent context.Context) (context.Context, error) {
 		allocCancel()
 	}
 	return ctx, nil
-}
-
-// SetHeadless forces the headless flag. When the browser is already running in
-// the other mode it is closed and relaunched, so /login browser can pop a real
-// window even after a headless start (the user-data-dir keeps any session).
-func (m *Manager) SetHeadless(v bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.ctx == nil {
-		m.headless = v
-		return nil
-	}
-	if m.headless == v {
-		return nil
-	}
-	m.headless = v
-	parent := m.parent
-	if parent == nil {
-		parent = context.Background()
-	}
-	m.closeLocked()
-	m.ctx = nil
-	m.cancel = nil
-	_, err := m.startLocked(parent)
-	return err
-}
-
-// Headless reports the current headless flag.
-func (m *Manager) Headless() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.headless
-}
-
-// Started reports whether a browser session is live.
-func (m *Manager) Started() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.ctx != nil
 }
 
 // Info returns the resolved browser, or nil when none was found.
@@ -147,17 +104,28 @@ func (m *Manager) Navigate(url string) error {
 	return chromedp.Run(ctx, chromedp.Navigate(url))
 }
 
+// Cookies returns the cookies the browser currently holds for the given URLs.
+func (m *Manager) Cookies(urls ...string) ([]*network.Cookie, error) {
+	m.mu.Lock()
+	ctx := m.ctx
+	m.mu.Unlock()
+	if ctx == nil {
+		return nil, fmt.Errorf("browser not started")
+	}
+	var cookies []*network.Cookie
+	err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		var err error
+		cookies, err = network.GetCookies().WithUrls(urls).Do(ctx)
+		return err
+	}))
+	return cookies, err
+}
+
 // Close shuts the browser down. It sends a graceful Browser.close first so
-// Chrome flushes cookies (login session) to the user-data-dir.
+// Chrome flushes cookies to the user-data-dir.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.closeLocked()
-	m.ctx = nil
-	m.cancel = nil
-}
-
-func (m *Manager) closeLocked() {
 	if m.ctx != nil {
 		_ = chromedp.Run(m.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 			return cdpbrowser.Close().Do(ctx)
@@ -166,4 +134,6 @@ func (m *Manager) closeLocked() {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	m.ctx = nil
+	m.cancel = nil
 }

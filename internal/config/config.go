@@ -1,23 +1,13 @@
-// Package config loads YAML configuration and resolves XDG paths.
+// Package config loads YAML configuration and resolves per-OS paths.
 package config
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 )
-
-// BrowserConfig controls browser detection and launch.
-type BrowserConfig struct {
-	Type           string `yaml:"type"`            // auto | chrome | chromium | edge
-	ExecutablePath string `yaml:"executable_path"` // override the detected binary
-	UserDataDir    string `yaml:"user_data_dir"`   // empty -> use XDG data dir
-	Headless       bool   `yaml:"headless"`        // v1 uses a visible browser
-	StartupURL     string `yaml:"startup_url"`
-}
 
 // APIConfig controls the local HTTP API (Python SDK entry point).
 type APIConfig struct {
@@ -25,26 +15,18 @@ type APIConfig struct {
 	Address string `yaml:"address"` // e.g. 127.0.0.1:8899
 }
 
-// BackendConfig selects the music source: browser automation of music.163.com,
-// or a NetEaseCloudMusicApi (api-enhanced) server.
+// BackendConfig controls the music source quality and audio output.
 type BackendConfig struct {
-	Mode    string `yaml:"mode"`     // browser | api
-	BaseURL string `yaml:"base_url"` // NetEaseCloudMusicApi server, e.g. http://127.0.0.1:3000
-	Level   string `yaml:"level"`    // standard | exhigh | lossless | hires | jyeffect | ...
-
-	// Audio output (api mode). "auto" prefers mpv, then ffplay; "browser" keeps
-	// the Chromium <audio> sink (needs a Chromium browser, and headless Chrome
-	// plays slowly). With a native player no browser is needed at all.
-	Player     string   `yaml:"player"`
+	Level      string   `yaml:"level"`       // standard | exhigh | lossless | hires | jymaster | ...
+	Player     string   `yaml:"player"`      // auto | mpv | ffplay
 	PlayerPath string   `yaml:"player_path"` // override the player binary
 	PlayerArgs []string `yaml:"player_args"` // extra args, e.g. ["--ao=alsa"]
-	CacheDir   string   `yaml:"cache_dir"`   // empty -> ~/.cache/netease/audio
+	CacheDir   string   `yaml:"cache_dir"`   // empty -> <cache dir>/netease/audio
 	Prefetch   bool     `yaml:"prefetch"`    // download the next track in advance
 }
 
 // Config is the top-level configuration.
 type Config struct {
-	Browser BrowserConfig `yaml:"browser"`
 	API     APIConfig     `yaml:"api"`
 	Backend BackendConfig `yaml:"backend"`
 	Debug   bool          `yaml:"debug"`
@@ -53,16 +35,8 @@ type Config struct {
 // Default returns a Config with sensible defaults.
 func Default() *Config {
 	return &Config{
-		Browser: BrowserConfig{
-			Type:        "auto",
-			UserDataDir: "",
-			Headless:    false,
-			StartupURL:  "https://music.163.com/st/webplayer",
-		},
 		API: APIConfig{Enabled: true, Address: "127.0.0.1:8899"},
 		Backend: BackendConfig{
-			Mode:     "auto",
-			BaseURL:  "http://127.0.0.1:3000",
 			Level:    "standard",
 			Player:   "auto",
 			Prefetch: true,
@@ -81,8 +55,8 @@ func Paths() (configDir, dataDir, cacheDir string) {
 	cacheDir = filepath.Join(userCacheDir(), "netease")
 	dataDir = filepath.Join(configDir, "data")
 
-	// Keep an existing XDG data directory (login cookie, queue, browser
-	// profile) so upgrades don't log users out.
+	// Keep an existing XDG data directory (login cookie, queue) so upgrades don't
+	// log users out.
 	if legacy := legacyDataDir(); legacy != "" {
 		if st, err := os.Stat(legacy); err == nil && st.IsDir() {
 			dataDir = legacy
@@ -114,47 +88,6 @@ func legacyDataDir() string {
 		return filepath.Join(d, "netease")
 	}
 	return filepath.Join(home(), ".local", "share", "netease")
-}
-
-// NormalizeMode maps user-facing aliases onto the canonical mode names:
-// "auto", "api" or "browser" ("web"/"http"/"html" mean browser mode). It
-// returns "" for anything unknown.
-func NormalizeMode(m string) string {
-	switch strings.ToLower(strings.TrimSpace(m)) {
-	case "", "auto":
-		return "auto"
-	case "api", "api-enhanced", "server":
-		return "api"
-	case "browser", "web", "html", "http", "chrome":
-		return "browser"
-	}
-	return ""
-}
-
-// ValidMode reports whether m is a known backend mode (or an alias).
-func ValidMode(m string) bool { return NormalizeMode(m) != "" }
-
-// ResolveMode turns "auto" into a concrete backend mode based on what this
-// machine actually has. hasServer means the API server answered a probe.
-func (c *Config) ResolveMode(hasBrowser, hasPlayer, hasServer bool) string {
-	switch NormalizeMode(c.Backend.Mode) {
-	case "api":
-		return "api"
-	case "browser":
-		return "browser"
-	}
-	// auto: the API server gives the best playback quality, but only when a
-	// native player exists to output the audio.
-	if hasPlayer && hasServer {
-		return "api"
-	}
-	if hasBrowser {
-		return "browser"
-	}
-	if hasPlayer {
-		return "api" // the server may be on another machine; Start will report
-	}
-	return "" // nothing usable: the caller reports what to install
 }
 
 // Load reads the config file at path (or the default OS location when empty).

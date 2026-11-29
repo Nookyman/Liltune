@@ -1,24 +1,24 @@
-package web
+// Package direct talks to music.163.com directly (search, song URLs, lyrics,
+// login) so the player needs neither a Chromium browser nor a separately-run
+// NetEaseCloudMusicApi server. It reuses the shared ncm.Controller, so playback,
+// queue management and the QR-login polling logic are identical to api mode.
+package direct
 
 import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"math/rand"
-	"net/http"
-	"net/url"
-	"strings"
 )
 
-// NetEase "weapi" request encryption. The endpoints used by the current web
-// login page (weapi/login/qrcode/*) require params encrypted with AES-128-CBC
-// plus an RSA-derived encSecKey. These constants are the fixed public values
-// used by every client.
+// NetEase "weapi" request encryption. The web API expects params encrypted with
+// AES-128-CBC plus an RSA-derived encSecKey. These are the fixed public values
+// every client uses.
 const (
 	weapiAESKey  = "0CoJUm6Qyw8W8jud"
 	weapiIV      = "0102030405060708"
@@ -26,48 +26,16 @@ const (
 	weapiModulus = "00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7"
 )
 
-// weapiPost sends an encrypted POST to music.163.com and returns the decoded
-// JSON body plus any Set-Cookie values from the response.
-func (c *Controller) weapiPost(path string, data map[string]any) (map[string]any, []*http.Cookie, error) {
-	if c.csrfToken != "" {
-		data["csrf_token"] = c.csrfToken
-	}
-	params, encSecKey := weapiParams(data)
-	form := url.Values{}
-	form.Set("params", params)
-	form.Set("encSecKey", encSecKey)
-
-	req, err := http.NewRequest(http.MethodPost, "https://music.163.com"+path, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", browserUA)
-	req.Header.Set("Referer", "https://music.163.com/")
-	if c.csrfToken != "" {
-		req.Header.Set("Cookie", "__csrf="+c.csrfToken)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-
-	var out map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, nil, err
-	}
-	return out, resp.Cookies(), nil
-}
-
 // weapiParams builds the two form fields (params, encSecKey) for a weapi call.
-func weapiParams(data map[string]any) (string, string) {
-	body, _ := json.Marshal(data)
+func weapiParams(data map[string]any) (string, string, error) {
+	body, err := json.Marshal(data)
+	if err != nil {
+		return "", "", err
+	}
 	secretKey := randomString(16)
 	params := aesEncrypt(aesEncrypt(string(body), weapiAESKey, weapiIV), secretKey, weapiIV)
 	encSecKey := rsaEncrypt(secretKey)
-	return params, encSecKey
+	return params, encSecKey, nil
 }
 
 func aesEncrypt(plaintext, key, iv string) string {
@@ -102,11 +70,22 @@ func rsaEncrypt(text string) string {
 	return fmt.Sprintf("%0256x", ret)
 }
 
+// randomString returns n characters drawn from the alphabet NetEase's own
+// clients use for the per-request secret key. crypto/rand keeps each request's
+// key unique (a fixed key would still decrypt, but uniqueness is what the
+// server's replay protection expects).
 func randomString(n int) string {
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand failure is extraordinarily rare; fall back to a zero-free
+		// deterministic fill so the caller can still proceed.
+		for i := range b {
+			b[i] = byte(i)
+		}
+	}
 	for i := range b {
-		b[i] = letters[rand.Intn(len(letters))]
+		b[i] = letters[int(b[i])%len(letters)]
 	}
 	return string(b)
 }

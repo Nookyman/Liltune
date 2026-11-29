@@ -8,13 +8,12 @@ import (
 )
 
 // Windows cannot suspend an arbitrary child process without undocumented APIs,
-// so pausing an ffplay sink is reported as unsupported. mpv (which has real
-// pause support over its IPC socket) is the recommended player there.
+// so pausing a player process is reported as unsupported.
 var errPauseUnsupported = errors.New(
-	"pausing ffplay is not supported on Windows; install mpv (winget install mpv) and set backend.player: mpv")
+	"暂停/恢复在 Windows 上暂不支持（无法冻结播放进程）")
 
-// suspendProcess reports that ffplay cannot be frozen on Windows.
+// suspendProcess reports that the player cannot be frozen on Windows.
 func suspendProcess(*os.Process) error { return errPauseUnsupported }
 
-// resumeProcess reports that ffplay cannot be frozen on Windows.
+// resumeProcess reports that the player cannot be frozen on Windows.
 func resumeProcess(*os.Process) error { return errPauseUnsupported }

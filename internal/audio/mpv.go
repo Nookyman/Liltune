@@ -2,308 +2,237 @@ package audio
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"sync"
 	"time"
 )
 
-// mpvMsg is one line of mpv's JSON IPC protocol: either a command reply
-// (request_id + error) or an event.
-type mpvMsg struct {
-	RequestID int             `json:"request_id"`
-	Error     string          `json:"error"`
-	Data      json.RawMessage `json:"data"`
-	Event     string          `json:"event"`
-	Reason    string          `json:"reason"`
-}
+// mpvTimeRe matches mpv's status line, e.g. "A: 00:01:23 / 00:03:45 (37%)".
+// mpv updates it with a trailing \r (carriage return), so each line is split on
+// \r rather than \n.
+var mpvTimeRe = regexp.MustCompile(`A:\s*(\d+):(\d+):(\d+)\s*/\s*(\d+):(\d+):(\d+)`)
 
-// mpvPlayer drives a long-lived `mpv --idle` instance over its JSON IPC socket.
-// mpv is the preferred sink: it reports time-pos/duration directly and handles
-// gapless track switching far better than a fresh process per song.
+// mpvPlayer drives a fresh `mpv --no-video` process per track and reads the
+// playback clock from mpv's stderr status lines. This avoids mpv's JSON IPC
+// socket, whose named-pipe transport is unreliable on Windows.
 type mpvPlayer struct {
 	bin   string
-	sock  string
 	extra []string
 
-	cmd  *exec.Cmd
-	conn io.ReadWriteCloser
-
-	writeMu sync.Mutex
-
-	mu      sync.Mutex
-	pending map[int]chan mpvMsg
-	nextID  int
-
-	finished bool
-	duration float64
-	closed   bool
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	gen         int // bumped on every Play/Stop so stale readers exit quietly
+	started     time.Time
+	pausedAt    time.Time
+	pausedTotal time.Duration
+	lastPos     float64
+	lastPosAt   time.Time
+	duration    float64
+	finished    bool
+	closed      bool
 }
 
 func newMpvPlayer(bin string, extra []string) *mpvPlayer {
-	return &mpvPlayer{bin: bin, extra: extra, pending: map[int]chan mpvMsg{}}
-}
-
-// newMpvWithConn builds a player on an existing IPC connection (tests).
-func newMpvWithConn(conn io.ReadWriteCloser) *mpvPlayer {
-	p := &mpvPlayer{pending: map[int]chan mpvMsg{}}
-	p.attach(conn)
-	return p
+	return &mpvPlayer{bin: bin, extra: extra}
 }
 
 // Name identifies the player.
 func (p *mpvPlayer) Name() string { return "mpv" }
 
-// attach wires an IPC connection and starts the reader.
-func (p *mpvPlayer) attach(conn io.ReadWriteCloser) {
-	p.conn = conn
-	go p.readLoop(conn)
-}
+// Play starts src (path or URL) with mpv, replacing the current track.
+func (p *mpvPlayer) Play(src string, hintDuration float64) error {
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return fmt.Errorf("mpv: player closed")
+	}
 
-// start launches mpv in idle mode and connects to its IPC socket.
-func (p *mpvPlayer) start() error {
-	if p.conn != nil {
-		return nil
-	}
-	if p.sock == "" {
-		p.sock = mpvSockPath()
-	}
-	_ = os.Remove(p.sock) // stale unix socket from a crashed run
+	p.stopLocked()
 
-	args := []string{
-		"--no-video",
-		"--idle=yes", // keep the instance alive between tracks
-		"--really-quiet",
-		"--no-terminal",
-		"--input-ipc-server=" + p.sock,
-	}
+	// mpv writes its status line to stderr as long as it is not --no-terminal,
+	// and exits on its own when the track ends.
+	args := []string{"--no-video"}
 	args = append(args, p.extra...)
+	args = append(args, src)
 	cmd := exec.Command(p.bin, args...)
 	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("mpv stderr: %w", err)
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start mpv: %w", err)
 	}
+
+	p.mu.Lock()
+	p.gen++
+	gen := p.gen
 	p.cmd = cmd
-
-	deadline := time.Now().Add(8 * time.Second)
-	for {
-		conn, err := dialMPV(p.sock)
-		if err == nil {
-			p.attach(conn)
-			return nil
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			return fmt.Errorf("mpv IPC socket %s did not appear: %w", p.sock, err)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// Play loads src and starts it.
-func (p *mpvPlayer) Play(src string, hintDuration float64) error {
-	if err := p.start(); err != nil {
-		return err
-	}
-	p.mu.Lock()
-	p.finished = false
+	p.started = time.Now()
+	p.pausedAt = time.Time{}
+	p.pausedTotal = 0
+	p.lastPos = 0
+	p.lastPosAt = time.Time{}
 	p.duration = hintDuration
-	p.mu.Unlock()
-
-	if _, err := p.call("set_property", "pause", false); err != nil {
-		return err
-	}
-	if _, err := p.call("loadfile", src, "replace"); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Pause pauses playback.
-func (p *mpvPlayer) Pause() error {
-	_, err := p.call("set_property", "pause", true)
-	return err
-}
-
-// Resume resumes playback.
-func (p *mpvPlayer) Resume() error {
-	_, err := p.call("set_property", "pause", false)
-	return err
-}
-
-// Stop unloads the current track.
-func (p *mpvPlayer) Stop() error {
-	p.mu.Lock()
 	p.finished = false
 	p.mu.Unlock()
-	_, err := p.call("stop")
-	return err
-}
 
-// Close quits mpv and removes the socket.
-func (p *mpvPlayer) Close() error {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil
-	}
-	p.closed = true
-	p.mu.Unlock()
-
-	if p.conn != nil {
-		_, _ = p.call("quit")
-		_ = p.conn.Close()
-	}
-	if p.cmd != nil && p.cmd.Process != nil {
-		done := make(chan struct{})
-		go func() { _, _ = p.cmd.Process.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			_ = p.cmd.Process.Kill()
-		}
-	}
-	if p.sock != "" {
-		_ = os.Remove(p.sock)
-	}
+	go p.readStats(stderr, gen)
+	go p.wait(cmd, gen)
 	return nil
 }
 
-// Status queries mpv for the real playback state.
-func (p *mpvPlayer) Status() (Status, error) {
-	if p.conn == nil {
-		return Status{Finished: p.isFinished()}, nil
-	}
-	st := Status{}
-	paused, err := p.getBool("pause")
-	if err != nil {
-		return Status{Finished: p.isFinished()}, nil
-	}
-	idle, _ := p.getBool("idle-active")
-	pos, _ := p.getFloat("time-pos")
-	dur, _ := p.getFloat("duration")
-	eof, _ := p.getBool("eof-reached")
-
-	p.mu.Lock()
-	hint := p.duration
-	p.mu.Unlock()
-	if dur <= 0 {
-		dur = hint
-	}
-
-	st.Playing = !paused && !idle
-	st.Position = pos
-	st.Duration = dur
-	st.Finished = eof || p.isFinished()
-	return st, nil
-}
-
-func (p *mpvPlayer) isFinished() bool {
+// Pause suspends the player process.
+func (p *mpvPlayer) Pause() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.finished
+	if p.cmd == nil || p.cmd.Process == nil || !p.pausedAt.IsZero() {
+		return nil
+	}
+	if err := suspendProcess(p.cmd.Process); err != nil {
+		return err
+	}
+	p.pausedAt = time.Now()
+	return nil
 }
 
-// getFloat reads a numeric property (null -> 0).
-func (p *mpvPlayer) getFloat(name string) (float64, error) {
-	raw, err := p.call("get_property", name)
-	if err != nil {
-		return 0, err
-	}
-	var f float64
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return 0, nil // null / unavailable
-	}
-	return f, nil
-}
-
-// getBool reads a boolean property.
-func (p *mpvPlayer) getBool(name string) (bool, error) {
-	raw, err := p.call("get_property", name)
-	if err != nil {
-		return false, err
-	}
-	var b bool
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return false, nil
-	}
-	return b, nil
-}
-
-// call sends a command and waits for its reply.
-func (p *mpvPlayer) call(args ...any) (json.RawMessage, error) {
-	if p.conn == nil {
-		return nil, fmt.Errorf("mpv: not running")
-	}
+// Resume continues a suspended player process.
+func (p *mpvPlayer) Resume() error {
 	p.mu.Lock()
-	p.nextID++
-	id := p.nextID
-	ch := make(chan mpvMsg, 1)
-	p.pending[id] = ch
-	p.mu.Unlock()
-
-	defer func() {
-		p.mu.Lock()
-		delete(p.pending, id)
-		p.mu.Unlock()
-	}()
-
-	payload, err := json.Marshal(map[string]any{"command": args, "request_id": id})
-	if err != nil {
-		return nil, err
+	defer p.mu.Unlock()
+	if p.cmd == nil || p.cmd.Process == nil || p.pausedAt.IsZero() {
+		return nil
 	}
-	payload = append(payload, '\n')
-	p.writeMu.Lock()
-	_, err = p.conn.Write(payload)
-	p.writeMu.Unlock()
-	if err != nil {
-		return nil, fmt.Errorf("mpv: write: %w", err)
+	if err := resumeProcess(p.cmd.Process); err != nil {
+		return err
 	}
-
-	select {
-	case msg := <-ch:
-		if msg.Error != "" && msg.Error != "success" {
-			return nil, fmt.Errorf("mpv: %s", msg.Error)
-		}
-		return msg.Data, nil
-	case <-time.After(5 * time.Second):
-		return nil, fmt.Errorf("mpv: command %v timed out", args)
-	}
+	p.pausedTotal += time.Since(p.pausedAt)
+	p.pausedAt = time.Time{}
+	return nil
 }
 
-// readLoop dispatches replies and tracks end-of-file events.
-func (p *mpvPlayer) readLoop(conn io.ReadWriteCloser) {
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		var msg mpvMsg
-		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
-		}
-		if msg.Event != "" {
-			if msg.Event == "end-file" && msg.Reason == "eof" {
+// Stop terminates playback.
+func (p *mpvPlayer) Stop() error {
+	p.stopLocked()
+	return nil
+}
+
+// Close stops playback and marks the player unusable.
+func (p *mpvPlayer) Close() error {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.stopLocked()
+	return nil
+}
+
+func (p *mpvPlayer) stopLocked() {
+	p.mu.Lock()
+	cmd := p.cmd
+	p.cmd = nil
+	p.gen++ // invalidate the readers of the old process
+	p.finished = false
+	p.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = resumeProcess(cmd.Process) // a stopped process must wake to die
+	_ = cmd.Process.Kill()
+}
+
+// Status reports the player's real state.
+func (p *mpvPlayer) Status() (Status, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	playing := p.cmd != nil && p.cmd.Process != nil && p.pausedAt.IsZero()
+	pos := p.positionLocked()
+	return Status{
+		Playing:  playing,
+		Position: pos,
+		Duration: p.duration,
+		Finished: p.finished,
+	}, nil
+}
+
+// positionLocked takes the last parsed clock when it is fresh, otherwise
+// extrapolates from the wall clock.
+func (p *mpvPlayer) positionLocked() float64 {
+	if p.cmd == nil {
+		return p.lastPos
+	}
+	if !p.pausedAt.IsZero() {
+		return p.lastPos
+	}
+	if !p.lastPosAt.IsZero() && time.Since(p.lastPosAt) < 1500*time.Millisecond {
+		return p.lastPos + time.Since(p.lastPosAt).Seconds()
+	}
+	elapsed := time.Since(p.started) - p.pausedTotal
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	pos := elapsed.Seconds()
+	if p.duration > 0 && pos > p.duration {
+		pos = p.duration
+	}
+	if pos < p.lastPos {
+		pos = p.lastPos
+	}
+	return pos
+}
+
+// readStats parses mpv's status lines for the playback clock. mpv terminates
+// each status line with \r, hence the custom split.
+func (p *mpvPlayer) readStats(r io.Reader, gen int) {
+	br := bufio.NewReaderSize(r, 4096)
+	for {
+		line, err := br.ReadString('\r')
+		if len(line) > 0 {
+			if m := mpvTimeRe.FindStringSubmatch(line); m != nil {
+				pos := clockToSeconds(m[1], m[2], m[3])
+				dur := clockToSeconds(m[4], m[5], m[6])
 				p.mu.Lock()
-				p.finished = true
+				if p.gen == gen {
+					p.lastPos = pos
+					p.lastPosAt = time.Now()
+					if dur > 0 {
+						p.duration = dur
+					}
+				}
 				p.mu.Unlock()
 			}
-			continue
 		}
-		p.mu.Lock()
-		ch, ok := p.pending[msg.RequestID]
-		p.mu.Unlock()
-		if ok {
-			select {
-			case ch <- msg:
-			default:
-			}
+		if err != nil {
+			return
 		}
 	}
+}
+
+// wait reaps the process and flags a natural end of track.
+func (p *mpvPlayer) wait(cmd *exec.Cmd, gen int) {
+	err := cmd.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.gen != gen {
+		return // superseded by a newer track
+	}
+	p.cmd = nil
+	if err == nil && !p.closed {
+		p.finished = true
+		if p.duration > 0 {
+			p.lastPos = p.duration
+		}
+	}
+}
+
+func clockToSeconds(h, m, s string) float64 {
+	hh, _ := strconv.Atoi(h)
+	mm, _ := strconv.Atoi(m)
+	ss, _ := strconv.Atoi(s)
+	return float64(hh*3600 + mm*60 + ss)
 }

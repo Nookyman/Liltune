@@ -64,16 +64,44 @@ func Available() []string {
 
 func findProbe() string { return findBinary("ffprobe") }
 
-// findBinary looks a binary up on PATH first, then in the usual install
-// locations for this OS (package managers, app bundles, per-user installs).
+// findBinary looks a binary up in order: next to the running executable (a
+// vendored/portable player shipped alongside netease), then on PATH, then in the
+// usual install locations for this OS (package managers, app bundles, per-user
+// installs).
 func findBinary(name string) string {
-	if p, err := exec.LookPath(name); err == nil && p != "" {
-		return p
-	}
 	names := []string{name}
 	if runtime.GOOS == "windows" {
 		names = append(names, name+".exe")
 	}
+
+	// 1) Beside the executable: lets a release ship `netease` and `ffplay` (or
+	//    `mpv`) in the same folder, so no system install is required.
+	if dir := execDir(); dir != "" {
+		for _, n := range names {
+			p := filepath.Join(dir, n)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+	}
+
+	// 2) Vendored in the repository's third_party tree (checked in so a clone
+	//    works without installing anything).
+	for _, dir := range vendorDirs() {
+		for _, n := range names {
+			p := filepath.Join(dir, n)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+	}
+
+	// 3) On PATH.
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p
+	}
+
+	// 4) Usual install locations.
 	for _, dir := range extraDirs() {
 		for _, n := range names {
 			p := filepath.Join(dir, n)
@@ -85,6 +113,31 @@ func findBinary(name string) string {
 	return ""
 }
 
+// execDir is the directory of the running executable ("" when unavailable, e.g.
+// under `go run` it points at a temp build dir that we still honour).
+func execDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(exe)
+}
+
+// vendorDirs returns the vendored-player directories that may live inside the
+// repository tree: third_party/ffplay/<os>-<arch>/ next to the executable or one
+// level up (when the executable is in bin/).
+func vendorDirs() []string {
+	dir := execDir()
+	if dir == "" {
+		return nil
+	}
+	rel := filepath.Join("third_party", "ffplay", runtime.GOOS+"-"+runtime.GOARCH)
+	return []string{
+		filepath.Join(dir, rel),
+		filepath.Join(filepath.Dir(dir), rel),
+	}
+}
+
 // extraDirs lists OS-specific install locations that are often missing from a
 // terminal's PATH (GUI app bundles, package-manager shims, per-user installs).
 func extraDirs() []string {
@@ -94,6 +147,7 @@ func extraDirs() []string {
 	switch runtime.GOOS {
 	case "windows":
 		candidates = []string{
+			filepath.Join(os.Getenv("ProgramFiles"), "MPV Player"), // shinchiro.mpv (winget)
 			filepath.Join(os.Getenv("ProgramFiles"), "mpv"),
 			filepath.Join(os.Getenv("ProgramFiles(x86)"), "mpv"),
 			filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "mpv"),
