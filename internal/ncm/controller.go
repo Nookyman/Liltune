@@ -547,7 +547,8 @@ func (c *Controller) Status() (model.Status, error) {
 // ---------------------------------------------------------------------------
 // Lyrics
 
-// Lyrics fetches LRC lyrics from /lyric and parses them.
+// Lyrics fetches LRC lyrics from /lyric and parses them. When a translated
+// track (tlyric) is present, its lines are merged under the original text.
 func (c *Controller) Lyrics(song model.Song) ([]model.LyricLine, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -562,14 +563,27 @@ func (c *Controller) Lyrics(song model.Song) ([]model.LyricLine, error) {
 		Lrc struct {
 			Lyric string `json:"lyric"`
 		} `json:"lrc"`
+		Tlyric struct {
+			Lyric string `json:"lyric"`
+		} `json:"tlyric"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("decode lyric: %w", err)
 	}
-	if strings.TrimSpace(resp.Lrc.Lyric) == "" {
-		return nil, fmt.Errorf("no lyrics found")
+
+	lines := model.ParseLRC(resp.Lrc.Lyric)
+	if len(lines) == 0 {
+		// No original lyrics: fall back to the translation only.
+		lines = model.ParseLRC(resp.Tlyric.Lyric)
+		if len(lines) == 0 {
+			return nil, fmt.Errorf("no lyrics found")
+		}
+		return lines, nil
 	}
-	return model.ParseLRC(resp.Lrc.Lyric), nil
+	if strings.TrimSpace(resp.Tlyric.Lyric) != "" {
+		lines = model.MergeTranslation(lines, resp.Tlyric.Lyric)
+	}
+	return lines, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -597,6 +611,182 @@ func (c *Controller) AddToPlaylist(song model.Song) error {
 	}
 	if resp.Code != 200 {
 		return fmt.Errorf("like failed (code %d)", resp.Code)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Playlists / recent
+
+// uid returns the logged-in user id ("" when not logged in or unknown).
+func (c *Controller) uid() string {
+	body, err := c.cli.Get("/login/status", nil)
+	if err != nil {
+		return ""
+	}
+	var resp struct {
+		Data struct {
+			Account struct {
+				ID int `json:"id"`
+			} `json:"account"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &resp) != nil {
+		return ""
+	}
+	return strconv.Itoa(resp.Data.Account.ID)
+}
+
+// Playlists returns the logged-in user's playlists (歌单).
+func (c *Controller) Playlists() ([]model.Playlist, error) {
+	uid := c.uid()
+	if uid == "" {
+		return nil, fmt.Errorf("需要先登录才能查看歌单")
+	}
+	body, err := c.cli.Get("/user/playlist", url.Values{"uid": {uid}})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Playlist []struct {
+			ID         int    `json:"id"`
+			Name       string `json:"name"`
+			TrackCount int    `json:"trackCount"`
+		} `json:"playlist"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("decode playlists: %w", err)
+	}
+	pls := make([]model.Playlist, 0, len(resp.Playlist))
+	for _, p := range resp.Playlist {
+		pls = append(pls, model.Playlist{
+			ID:         strconv.Itoa(p.ID),
+			Name:       p.Name,
+			TrackCount: p.TrackCount,
+		})
+	}
+	return pls, nil
+}
+
+// PlaylistSongs returns the songs in a playlist (歌单).
+func (c *Controller) PlaylistSongs(id string) ([]model.Song, error) {
+	body, err := c.cli.Get("/playlist/detail", url.Values{"id": {id}})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Playlist struct {
+			Tracks []struct {
+				ID   int    `json:"id"`
+				Name string `json:"name"`
+				Ar   []struct {
+					Name string `json:"name"`
+				} `json:"ar"`
+				Al struct {
+					Name string `json:"name"`
+				} `json:"al"`
+				Fee int `json:"fee"`
+			} `json:"tracks"`
+		} `json:"playlist"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("decode playlist detail: %w", err)
+	}
+	songs := make([]model.Song, 0, len(resp.Playlist.Tracks))
+	for _, t := range resp.Playlist.Tracks {
+		artists := make([]string, 0, len(t.Ar))
+		for _, a := range t.Ar {
+			if a.Name != "" {
+				artists = append(artists, a.Name)
+			}
+		}
+		songs = append(songs, model.Song{
+			ID:      strconv.Itoa(t.ID),
+			Name:    t.Name,
+			Artists: strings.Join(artists, " / "),
+			Album:   t.Al.Name,
+			VIP:     t.Fee > 0,
+		})
+	}
+	return songs, nil
+}
+
+// RecentSongs returns the user's recently played songs.
+func (c *Controller) RecentSongs() ([]model.Song, error) {
+	uid := c.uid()
+	if uid == "" {
+		return nil, fmt.Errorf("需要先登录才能查看最近播放")
+	}
+	body, err := c.cli.Get("/record/recent/song", url.Values{"uid": {uid}})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Data struct {
+			List []struct {
+				Data struct {
+					ID   int    `json:"id"`
+					Name string `json:"name"`
+					Ar   []struct {
+						Name string `json:"name"`
+					} `json:"ar"`
+					Al struct {
+						Name string `json:"name"`
+					} `json:"al"`
+					Fee int `json:"fee"`
+				} `json:"data"`
+			} `json:"list"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("decode recent songs: %w", err)
+	}
+	songs := make([]model.Song, 0, len(resp.Data.List))
+	for _, item := range resp.Data.List {
+		d := item.Data
+		artists := make([]string, 0, len(d.Ar))
+		for _, a := range d.Ar {
+			if a.Name != "" {
+				artists = append(artists, a.Name)
+			}
+		}
+		songs = append(songs, model.Song{
+			ID:      strconv.Itoa(d.ID),
+			Name:    d.Name,
+			Artists: strings.Join(artists, " / "),
+			Album:   d.Al.Name,
+			VIP:     d.Fee > 0,
+		})
+	}
+	return songs, nil
+}
+
+// AddSongToPlaylist adds a song to a specific playlist (歌单).
+func (c *Controller) AddSongToPlaylist(songID, playlistID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if songID == "" || playlistID == "" {
+		return fmt.Errorf("歌曲或歌单 id 为空")
+	}
+	if c.cli.Cookie() == "" {
+		return fmt.Errorf("需要先登录才能加入歌单")
+	}
+	body, err := c.cli.Get("/playlist/tracks", url.Values{
+		"op":     {"add"},
+		"pid":    {playlistID},
+		"tracks": {songID},
+	})
+	if err != nil {
+		return err
+	}
+	var resp struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return err
+	}
+	if resp.Code != 200 {
+		return fmt.Errorf("加入歌单失败（code %d）", resp.Code)
 	}
 	return nil
 }

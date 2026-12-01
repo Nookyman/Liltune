@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"netease/internal/model"
 	"netease/internal/player"
@@ -18,12 +19,9 @@ const (
 	colDim  = "#8a8a8a"
 )
 
-// chromeRows is how many terminal rows the fixed parts of the main screen
-// consume (header block, status line, input box, key-hint bar and the blank
-// lines around them). The content area gets height-chromeRows rows so the
-// input box stays visible even when a long result list would otherwise push it
-// off the bottom of the terminal.
-const chromeRows = 14
+// chromeRows is how many terminal rows the fixed parts of a list page consume
+// (header, status, input box, key-hint bar). The content area gets the rest.
+const chromeRows = 12
 
 var (
 	accentStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
@@ -46,54 +44,91 @@ var (
 			Padding(0, 1)
 )
 
-// View renders the whole screen. While a QR login is pending it shows only the
-// login popup, sized to the terminal so the code is never cut off.
+// View renders the whole screen for the active page.
 func (m *Model) View() string {
 	if m.loginPrompt != nil {
 		return m.renderLoginPrompt()
 	}
 	w, h := m.screenSize()
-	return fitScreen(m.renderMain(h), w, h-1)
+	switch m.page {
+	case PageHome:
+		return fitScreen(m.renderHome(w), w, h-1)
+	case PageSearch:
+		return fitScreen(m.renderSearchPage(h), w, h-1)
+	case PagePlaylist:
+		return fitScreen(m.renderPlaylistPage(h), w, h-1)
+	case PagePlaylistSongs:
+		return fitScreen(m.renderPlaylistSongsPage(h), w, h-1)
+	case PageLyric:
+		return fitScreen(m.renderLyricPage(h), w, h-1)
+	case PageAddToPlaylist:
+		return fitScreen(m.renderAddToPlaylistPage(h), w, h-1)
+	}
+	return ""
 }
 
-// renderMain renders the normal player screen (header, status, content, input).
-func (m *Model) renderMain(height int) string {
+// ---------------------------------------------------------------------------
+// Home
+
+func (m *Model) renderHome(w int) string {
+	var b strings.Builder
+	b.WriteString("\n") // 顶部留一行，不让 logo 顶在窗口最上面
+	nlines := strings.Split(neteaseArt, "\n")
+	maxW := 0
+	for _, l := range nlines {
+		if lw := ansi.StringWidth(l); lw > maxW {
+			maxW = lw
+		}
+	}
+	for _, line := range nlines {
+		line = line + strings.Repeat(" ", maxW-ansi.StringWidth(line))
+		b.WriteString(center(accentStyle.Render(line), w))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n\n")
+
+	items := []string{"登录", "搜歌", "歌单"}
+	for i, item := range items {
+		if i == m.homeCursor {
+			b.WriteString(center(curLineStyle.Render("▶ "+item), w))
+		} else {
+			b.WriteString(center("  "+item, w))
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(center(hintStyle.Render("↑/↓ 选择 · Enter 确认 · Ctrl+C 退出"), w))
+	return b.String()
+}
+
+// ---------------------------------------------------------------------------
+// Search
+
+func (m *Model) renderSearchPage(h int) string {
 	st := m.engine.State.Status()
 
 	var b strings.Builder
 	b.WriteString(renderHeader(st))
-	b.WriteString("\n\n")
-
+	b.WriteString("\n")
 	b.WriteString(renderStatus(st))
+	// 播放时在顶部显示当前歌词一行。
+	if line := currentLyricLine(m.engine.State.Lyrics(), st.Position); line != "" && st.Playing {
+		b.WriteString("\n")
+		b.WriteString(curLineStyle.Render("♪ " + line))
+	}
 	b.WriteString("\n\n")
 
-	// The input box and the key-hint bar at the bottom are fixed chrome and
-	// must stay visible no matter how many results are shown; a long result
-	// list used to push them off the bottom of the terminal. Give the content
-	// area only the rows that are left after reserving that chrome.
-	contentRows := height - chromeRows
+	contentRows := h - chromeRows
 	if contentRows < 3 {
 		contentRows = 3
 	}
 
 	if m.loading {
-		// While a command runs, show the live progress message when the backend
-		// publishes one (e.g. "浏览器已打开…已等待 12s"), so long operations do
-		// not look like the app is frozen.
-		label := m.loadingMsg + "..."
-		if msg := strings.TrimSpace(m.engine.State.Message()); msg != "" && !isError(msg) {
-			label = msg
-		}
-		b.WriteString(m.spinner.View() + " " + label + "\n")
+		b.WriteString(m.spinner.View() + " " + m.loadingMsg + "...\n")
 	} else {
 		results := m.engine.State.Results()
 		msg := m.engine.State.Message()
 		switch {
-		case m.engine.State.LyricVisible():
-			if isError(msg) {
-				b.WriteString(errStyle.Render(msg) + "\n")
-			}
-			b.WriteString(renderLyrics(m.engine.State.Lyrics(), st.Position, contentRows, m.lyricScroll))
 		case len(results) > 0:
 			if isError(msg) {
 				b.WriteString(errStyle.Render(msg) + "\n")
@@ -107,29 +142,128 @@ func (m *Model) renderMain(height int) string {
 				b.WriteString(msg)
 			}
 		default:
-			if st.LoggedIn {
-				b.WriteString(dimStyle.Render("直接输入歌名搜索，回车播放 · /help 查看全部命令"))
-			} else {
-				b.WriteString(dimStyle.Render("先 /login 登录（弹浏览器扫码 / 微信 / 账号密码），再输入歌名搜索"))
-			}
+			b.WriteString(dimStyle.Render("输入歌名搜索，回车播放"))
 		}
 	}
 
 	b.WriteString("\n\n")
 	b.WriteString(m.renderSearchBox())
 	b.WriteString("\n")
-	b.WriteString(hintStyle.Render("space=播放/暂停  ←/→=上一首/下一首  l=歌词  ↑/↓=选择  [ ]=翻页  /help=帮助  ctrl+c=退出"))
-
+	b.WriteString(hintStyle.Render("↑/↓ 选择 · Enter 播放 · /a 加入歌单 · [ ] 翻页 · Tab 歌词 · Esc 返回"))
 	return b.String()
 }
 
-// renderHeader draws a simple single-color title plus the login state.
+// ---------------------------------------------------------------------------
+// Playlists
+
+func (m *Model) renderPlaylistPage(h int) string {
+	var b strings.Builder
+	b.WriteString(accentStyle.Render("♪ 歌单"))
+	b.WriteString("\n\n")
+
+	if m.loading {
+		b.WriteString(m.spinner.View() + " " + m.loadingMsg + "...\n")
+	} else {
+		pls := m.engine.State.Playlists()
+		if len(pls) > 0 {
+			b.WriteString(renderPlaylistItems(pls, m.cursor, h-6))
+		} else {
+			b.WriteString(dimStyle.Render("（暂无歌单，或尚未登录）"))
+		}
+	}
+
+	b.WriteString("\n\n")
+	b.WriteString(hintStyle.Render("↑/↓ 选择 · Enter 打开歌单 · Tab 歌词 · Esc 返回首页"))
+	return b.String()
+}
+
+// renderAddToPlaylistPage shows the playlist picker after pressing "a" on a song.
+func (m *Model) renderAddToPlaylistPage(h int) string {
+	var b strings.Builder
+	if m.pendingAddSong != nil {
+		b.WriteString(accentStyle.Render("♪ 加入歌单：") + songStyle.Render(m.pendingAddSong.Name))
+	} else {
+		b.WriteString(accentStyle.Render("♪ 选择歌单"))
+	}
+	b.WriteString("\n\n")
+
+	if m.loading {
+		b.WriteString(m.spinner.View() + " " + m.loadingMsg + "...\n")
+	} else {
+		pls := m.engine.State.Playlists()
+		if len(pls) > 0 {
+			b.WriteString(renderPlaylistItems(pls, m.cursor, h-6))
+		} else {
+			b.WriteString(dimStyle.Render("（暂无歌单，或尚未登录）"))
+		}
+	}
+
+	b.WriteString("\n\n")
+	b.WriteString(hintStyle.Render("↑/↓ 选择歌单 · Enter 确认加入 · Esc 返回"))
+	return b.String()
+}
+
+func (m *Model) renderPlaylistSongsPage(h int) string {
+	st := m.engine.State.Status()
+
+	var b strings.Builder
+	b.WriteString(renderHeader(st))
+	b.WriteString("\n")
+	b.WriteString(renderStatus(st))
+	b.WriteString("\n\n")
+
+	contentRows := h - chromeRows
+	if contentRows < 3 {
+		contentRows = 3
+	}
+
+	if m.loading {
+		b.WriteString(m.spinner.View() + " " + m.loadingMsg + "...\n")
+	} else {
+		results := m.engine.State.Results()
+		if len(results) > 0 {
+			b.WriteString(renderResults(results, m.cursor, contentRows, 1, 1))
+		} else {
+			b.WriteString(dimStyle.Render("（歌单为空）"))
+		}
+	}
+
+	b.WriteString("\n\n")
+	b.WriteString(hintStyle.Render("↑/↓ 选择 · Enter 播放 · 空格 暂停 · Tab 歌词 · Esc 返回歌单"))
+	return b.String()
+}
+
+// ---------------------------------------------------------------------------
+// Lyric
+
+func (m *Model) renderLyricPage(h int) string {
+	st := m.engine.State.Status()
+
+	var b strings.Builder
+	b.WriteString(accentStyle.Render("♪ 歌词"))
+	b.WriteString("  ")
+	b.WriteString(songStyle.Render(func() string {
+		if st.Song != nil {
+			return st.Song.Name + " - " + st.Song.Artists
+		}
+		return ""
+	}()))
+	b.WriteString("\n")
+	b.WriteString(renderStatus(st))
+	b.WriteString("\n\n")
+	b.WriteString(renderLyrics(m.engine.State.Lyrics(), st.Position, h-6, m.lyricScroll))
+	b.WriteString("\n\n")
+	b.WriteString(hintStyle.Render("↑/↓ 滚动 · Esc/Tab 返回"))
+	return b.String()
+}
+
+// ---------------------------------------------------------------------------
+// Shared render helpers
+
 func renderHeader(st model.Status) string {
 	return accentStyle.Render("♪ netease") + "  " + loginStatus(st)
 }
 
-// loginStatus renders the login indicator: a filled dot plus the account name
-// when signed in, so it is obvious at a glance that the session stuck.
 func loginStatus(st model.Status) string {
 	if st.LoggedIn {
 		if st.Account != "" {
@@ -137,25 +271,23 @@ func loginStatus(st model.Status) string {
 		}
 		return okStyle.Render("● 已登录")
 	}
-	return warnStyle.Render("○ 未登录 — 输入 /login 弹浏览器扫码")
+	return warnStyle.Render("○ 未登录")
 }
 
-// renderSearchBox renders the input as a full-width rounded box (like a chat
-// input). The text input is resized to fill the line.
 func (m *Model) renderSearchBox() string {
 	inner := m.width - 4
 	if inner < 16 {
 		inner = 16
 	}
-	m.input.Width = inner - 2 // leave room for the "♪ " prompt
+	m.input.Width = inner - 2
 	return searchBox.Width(inner).Render(m.input.View())
 }
 
-// renderResults renders the search results as a scrollable window around the
+// renderResults renders a list of songs as a scrollable window around the
 // cursor, with the selected line highlighted.
 func renderResults(results []model.Song, cursor, maxHeight, page, pages int) string {
 	if len(results) == 0 {
-		return dimStyle.Render("(无搜索结果)")
+		return dimStyle.Render("(无结果)")
 	}
 	if maxHeight < 4 {
 		maxHeight = 4
@@ -177,7 +309,10 @@ func renderResults(results []model.Song, cursor, maxHeight, page, pages int) str
 	}
 
 	var b strings.Builder
-	header := fmt.Sprintf("第 %d/%d 页 · %d 首 · ↑/↓ 选择，Enter 播放 · [ ] 翻页", page, pages, len(results))
+	header := fmt.Sprintf("%d 首 · ↑/↓ 选择，Enter 播放", len(results))
+	if pages > 1 {
+		header = fmt.Sprintf("第 %d/%d 页 · %d 首 · ↑/↓ 选择，Enter 播放 · [ ] 翻页", page, pages, len(results))
+	}
 	fmt.Fprintf(&b, "%s\n", dimStyle.Render(header))
 	if start > 0 {
 		fmt.Fprintf(&b, "%s\n", dimStyle.Render(fmt.Sprintf("  ↑ 还有 %d 首", start)))
@@ -201,23 +336,76 @@ func renderResults(results []model.Song, cursor, maxHeight, page, pages int) str
 	return b.String()
 }
 
-// isError reports whether a command message is an error line (set by the
-// command layer as "error: ...").
+// renderPlaylistItems renders a list of playlists with the cursor highlight.
+func renderPlaylistItems(pls []model.Playlist, cursor, maxHeight int) string {
+	if maxHeight < 4 {
+		maxHeight = 4
+	}
+	if maxHeight > 15 {
+		maxHeight = 15
+	}
+	start := cursor - maxHeight/2
+	if start < 0 {
+		start = 0
+	}
+	end := start + maxHeight
+	if end > len(pls) {
+		end = len(pls)
+		start = end - maxHeight
+		if start < 0 {
+			start = 0
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", dimStyle.Render(fmt.Sprintf("%d 个歌单 · ↑/↓ 选择，Enter 打开", len(pls))))
+	for i := start; i < end; i++ {
+		p := pls[i]
+		line := fmt.Sprintf("%2d. %s  [%d 首]", i+1, p.Name, p.TrackCount)
+		if i == cursor {
+			b.WriteString(curLineStyle.Render("▶ " + line))
+		} else {
+			b.WriteString("  " + line)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// currentLyricLine returns the lyric line active at pos ("" when none).
+func currentLyricLine(lines []model.LyricLine, pos float64) string {
+	idx := currentLyricIndex(lines, pos)
+	if idx >= 0 && idx < len(lines) {
+		return lines[idx].Text
+	}
+	return ""
+}
+
+// center pads s so it is horizontally centered in w columns.
+func center(s string, w int) string {
+	sw := ansi.StringWidth(s)
+	if sw >= w {
+		return s
+	}
+	return strings.Repeat(" ", (w-sw)/2) + s
+}
+
+// isError reports whether a command message is an error line.
 func isError(msg string) bool {
 	return strings.HasPrefix(msg, "error:")
 }
 
 func renderStatus(st model.Status) string {
 	if st.Song == nil {
-		return dimStyle.Render("未在播放 — 直接输入歌名搜索，回车播放")
+		return dimStyle.Render("未在播放")
 	}
-	state := pauseStyle.Render("⏸ 已暂停")
+	state := pauseStyle.Render("⏸")
 	if st.Playing {
-		state = playStyle.Render("▶ 播放中")
+		state = playStyle.Render("▶")
 	}
 	sep := sepStyle.Render("│")
 	song := songStyle.Render(st.Song.Name + " - " + st.Song.Artists)
-	bar := progressBar(st.Position, st.Duration, 24)
+	bar := progressBar(st.Position, st.Duration, 20)
 	if bar == "" {
 		bar = dimStyle.Render("--:--/--:--")
 	} else {

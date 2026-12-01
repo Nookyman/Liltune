@@ -103,6 +103,7 @@ func TestSearchBoxAlwaysVisible(t *testing.T) {
 	env := newTestEnv(t)
 	m, eng := env.model, env.eng
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.page = PageSearch
 
 	// 30 results fill (and would previously overflow) the list area.
 	songs := make([]model.Song, 30)
@@ -112,7 +113,7 @@ func TestSearchBoxAlwaysVisible(t *testing.T) {
 	eng.State.SetResults(songs)
 
 	view := m.View()
-	if !strings.Contains(view, "搜索歌曲") {
+	if !strings.Contains(view, "输入歌名") {
 		t.Fatalf("input box pushed off screen by results:\n%s", view)
 	}
 	assertFits(t, view, 80, 24)

@@ -10,6 +10,13 @@ type Song struct {
 	VIP     bool   `json:"vip"`
 }
 
+// Playlist is a user playlist (歌单) summary.
+type Playlist struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	TrackCount int    `json:"track_count"`
+}
+
 // Mode is the playback mode.
 type Mode string
 
@@ -42,6 +49,7 @@ type Status struct {
 
 // LyricLine is a single timestamped lyric line.
 type LyricLine struct {
-	Time float64 `json:"time"` // seconds
-	Text string  `json:"text"`
+	Time        float64 `json:"time"` // seconds
+	Text        string  `json:"text"`
+	Translation string  `json:"translation,omitempty"` // optional translated line
 }

@@ -11,9 +11,13 @@ import (
 	"time"
 )
 
-// mpvTimeRe matches mpv's status line, e.g. "A: 00:01:23 / 00:03:45 (37%)".
-// mpv updates it with a trailing \r (carriage return), so each line is split on
-// \r rather than \n.
+// mpvPosRe matches the precise status line produced by --term-status-msg, e.g.
+// "12.345678 / 225.000000". mpv updates it with a trailing \r (carriage
+// return), so each line is split on \r rather than \n.
+var mpvPosRe = regexp.MustCompile(`([0-9]+\.[0-9]+)\s*/\s*([0-9]+\.[0-9]+)`)
+
+// mpvTimeRe matches mpv's default status line, e.g. "A: 00:01:23 / 00:03:45
+// (37%)", kept as a fallback if the precise format is unavailable.
 var mpvTimeRe = regexp.MustCompile(`A:\s*(\d+):(\d+):(\d+)\s*/\s*(\d+):(\d+):(\d+)`)
 
 // mpvPlayer drives a fresh `mpv --no-video` process per track and reads the
@@ -55,8 +59,14 @@ func (p *mpvPlayer) Play(src string, hintDuration float64) error {
 	p.stopLocked()
 
 	// mpv writes its status line to stderr as long as it is not --no-terminal,
-	// and exits on its own when the track ends.
-	args := []string{"--no-video"}
+	// and exits on its own when the track ends. The precise status format keeps
+	// the progress bar smooth; the cache smooths network/streaming playback.
+	args := []string{
+		"--no-video",
+		"--term-status-msg=${=time-pos} / ${=duration}",
+		"--cache=yes",
+		"--cache-secs=30",
+	}
 	args = append(args, p.extra...)
 	args = append(args, src)
 	cmd := exec.Command(p.bin, args...)
@@ -193,9 +203,18 @@ func (p *mpvPlayer) readStats(r io.Reader, gen int) {
 	for {
 		line, err := br.ReadString('\r')
 		if len(line) > 0 {
-			if m := mpvTimeRe.FindStringSubmatch(line); m != nil {
-				pos := clockToSeconds(m[1], m[2], m[3])
-				dur := clockToSeconds(m[4], m[5], m[6])
+			var pos, dur float64
+			var ok bool
+			if m := mpvPosRe.FindStringSubmatch(line); m != nil {
+				pos, _ = strconv.ParseFloat(m[1], 64)
+				dur, _ = strconv.ParseFloat(m[2], 64)
+				ok = true
+			} else if m := mpvTimeRe.FindStringSubmatch(line); m != nil {
+				pos = clockToSeconds(m[1], m[2], m[3])
+				dur = clockToSeconds(m[4], m[5], m[6])
+				ok = true
+			}
+			if ok {
 				p.mu.Lock()
 				if p.gen == gen {
 					p.lastPos = pos

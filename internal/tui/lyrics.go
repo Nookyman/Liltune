@@ -62,6 +62,9 @@ func renderLyrics(lines []model.LyricLine, pos float64, maxHeight, offset int) s
 		line := lines[i].Text
 		if i == idx {
 			line = curLineStyle.Render("▶ " + line)
+			if lines[i].Translation != "" {
+				line += "\n" + dimStyle.Render("     "+lines[i].Translation)
+			}
 		} else {
 			line = dimStyle.Render(line)
 		}

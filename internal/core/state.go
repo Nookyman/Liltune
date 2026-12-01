@@ -13,6 +13,7 @@ type StateManager struct {
 	mu           sync.RWMutex
 	status       model.Status
 	results      []model.Song
+	playlists    []model.Playlist
 	lyrics       []model.LyricLine
 	lyricVisible bool
 	message      string
@@ -46,6 +47,20 @@ func (s *StateManager) Results() []model.Song {
 	defer s.mu.RUnlock()
 	out := make([]model.Song, len(s.results))
 	copy(out, s.results)
+	return out
+}
+
+func (s *StateManager) SetPlaylists(p []model.Playlist) {
+	s.mu.Lock()
+	s.playlists = p
+	s.mu.Unlock()
+}
+
+func (s *StateManager) Playlists() []model.Playlist {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.Playlist, len(s.playlists))
+	copy(out, s.playlists)
 	return out
 }
 

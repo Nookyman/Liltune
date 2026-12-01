@@ -33,3 +33,19 @@ func TestParseLRCEmpty(t *testing.T) {
 		t.Fatalf("whitespace input should yield no lines, got %+v", got)
 	}
 }
+
+func TestMergeTranslation(t *testing.T) {
+	lrc := "[00:01.00]hello world\n[00:02.00]goodbye\n"
+	tlyric := "[00:01.00]你好世界\n[00:02.00]再见\n"
+	lines := ParseLRC(lrc)
+	merged := MergeTranslation(lines, tlyric)
+	if len(merged) != 2 {
+		t.Fatalf("want 2 lines, got %d", len(merged))
+	}
+	if merged[0].Translation != "你好世界" {
+		t.Errorf("line 0 translation = %q", merged[0].Translation)
+	}
+	if merged[1].Translation != "再见" {
+		t.Errorf("line 1 translation = %q", merged[1].Translation)
+	}
+}

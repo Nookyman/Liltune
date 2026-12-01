@@ -110,6 +110,14 @@ func (c *Client) Get(path string, q url.Values) ([]byte, error) {
 		return c.lyric(q)
 	case "/like":
 		return c.like(q)
+	case "/user/playlist":
+		return c.userPlaylist(q)
+	case "/playlist/detail":
+		return c.playlistDetail(q)
+	case "/record/recent/song":
+		return c.recentSongs(q)
+	case "/playlist/tracks":
+		return c.playlistTracks(q)
 	case "/login/cellphone":
 		return c.cellphoneLogin(q)
 	case "/login":
@@ -167,6 +175,44 @@ func (c *Client) like(q url.Values) ([]byte, error) {
 		"like":    q.Get("like") == "true",
 	}
 	return c.weapiPost("/weapi/song/like", data)
+}
+
+func (c *Client) userPlaylist(q url.Values) ([]byte, error) {
+	data := map[string]any{
+		"uid":          q.Get("uid"),
+		"limit":        1000,
+		"offset":       0,
+		"includeVideo": true,
+	}
+	return c.weapiPost("/weapi/user/playlist", data)
+}
+
+func (c *Client) playlistDetail(q url.Values) ([]byte, error) {
+	data := map[string]any{
+		"id": q.Get("id"),
+		"n":  100000,
+		"s":  8,
+	}
+	return c.weapiPost("/weapi/v6/playlist/detail", data)
+}
+
+func (c *Client) recentSongs(q url.Values) ([]byte, error) {
+	data := map[string]any{
+		"limit": 100,
+		"type":  0,
+		"uid":   q.Get("uid"),
+	}
+	return c.weapiPost("/weapi/v1/play/record", data)
+}
+
+func (c *Client) playlistTracks(q url.Values) ([]byte, error) {
+	data := map[string]any{
+		"op":       q.Get("op"),
+		"pid":      q.Get("pid"),
+		"trackIds": "[" + q.Get("tracks") + "]",
+		"imme":     true,
+	}
+	return c.weapiPost("/weapi/playlist/manipulate/tracks", data)
 }
 
 func (c *Client) cellphoneLogin(q url.Values) ([]byte, error) {

@@ -84,8 +84,14 @@ func (m *CommandManager) Execute(line string) (string, error) {
 		err = m.b.Previous()
 	case "/mode":
 		msg, err = m.cmdMode(args)
-	case "/add":
-		msg, err = m.cmdAdd(args)
+	case "/playlists":
+		msg, err = m.cmdPlaylists()
+	case "/open":
+		msg, err = m.cmdOpen(args)
+	case "/recent":
+		msg, err = m.cmdRecent()
+	case "/addto":
+		msg, err = m.cmdAddToPlaylist(args)
 	case "/playlist", "/queue":
 		msg, err = m.cmdPlaylist()
 	case "/lyric":
@@ -323,30 +329,68 @@ func (m *CommandManager) cmdMode(args []string) (string, error) {
 	return "mode: " + player.ModeName(mode), nil
 }
 
-func (m *CommandManager) cmdAdd(args []string) (string, error) {
-	if len(args) == 0 {
-		return "", fmt.Errorf("usage: /add <n> (1-based index into last search)")
-	}
-	idx, err := strconv.Atoi(args[0])
-	if err != nil {
-		return "", fmt.Errorf("usage: /add <n>")
-	}
-	song, ok := m.queue.SongAt(idx)
-	if !ok {
-		return "", fmt.Errorf("no result at index %d (search first)", idx)
-	}
-	if err := m.b.AddToPlaylist(song); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("added to playlist: %s - %s", song.Name, song.Artists), nil
-}
-
 func (m *CommandManager) cmdPlaylist() (string, error) {
 	songs := m.queue.List()
 	if len(songs) == 0 {
 		return "queue is empty (use /search first)", nil
 	}
 	return "queue:\n" + formatSongs(songs), nil
+}
+
+// cmdPlaylists lists the user's playlists (歌单) and caches them for /open.
+func (m *CommandManager) cmdPlaylists() (string, error) {
+	pls, err := m.b.Playlists()
+	if err != nil {
+		return "", err
+	}
+	m.state.SetPlaylists(pls)
+	return formatPlaylists(pls), nil
+}
+
+// cmdOpen loads the n-th playlist (from /playlists) into the queue.
+func (m *CommandManager) cmdOpen(args []string) (string, error) {
+	if len(args) == 0 {
+		return "", fmt.Errorf("usage: /open <n> (1-based index into /playlists)")
+	}
+	idx, err := strconv.Atoi(args[0])
+	if err != nil {
+		return "", fmt.Errorf("usage: /open <n>")
+	}
+	playlists := m.state.Playlists()
+	if idx < 1 || idx > len(playlists) {
+		return "", fmt.Errorf("no playlist at index %d (run /playlists first)", idx)
+	}
+	pl := playlists[idx-1]
+	songs, err := m.b.PlaylistSongs(pl.ID)
+	if err != nil {
+		return "", err
+	}
+	if len(songs) == 0 {
+		return "", fmt.Errorf("歌单「%s」为空", pl.Name)
+	}
+	m.applySearchResults(songs)
+	return fmt.Sprintf("歌单「%s」加载了 %d 首，回车播放第 1 首", pl.Name, len(songs)), nil
+}
+
+// cmdRecent lists the user's recently played songs.
+func (m *CommandManager) cmdRecent() (string, error) {
+	songs, err := m.b.RecentSongs()
+	if err != nil {
+		return "", err
+	}
+	m.applySearchResults(songs)
+	return formatSongs(songs), nil
+}
+
+// cmdAddToPlaylist adds a song to a specific playlist (歌单).
+func (m *CommandManager) cmdAddToPlaylist(args []string) (string, error) {
+	if len(args) < 2 {
+		return "", fmt.Errorf("usage: /addto <songID> <playlistID>")
+	}
+	if err := m.b.AddSongToPlaylist(args[0], args[1]); err != nil {
+		return "", err
+	}
+	return "已加入歌单 ✓", nil
 }
 
 func (m *CommandManager) cmdLyric() (string, error) {
@@ -405,6 +449,18 @@ func formatTime(sec float64) string {
 	return fmt.Sprintf("%02d:%02d", m, s)
 }
 
+func formatPlaylists(pls []model.Playlist) string {
+	if len(pls) == 0 {
+		return "no playlists"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d 个歌单：\n", len(pls))
+	for i, p := range pls {
+		fmt.Fprintf(&b, "  %d. %s  [%d 首]\n", i+1, p.Name, p.TrackCount)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 const helpText = `netease commands:
   /login                      打开浏览器登录页登录（推荐，登录态自动保存）
   /login password [账号 密码]  账号密码登录（不带参数会弹出输入框，密码不回显）
@@ -416,6 +472,9 @@ const helpText = `netease commands:
   /next | /previous           previous/next track
   /mode <m>                   sequential | shuffle | loop | loopone
   /add <n>                    add the n-th result to "我喜欢的音乐"
+  /playlists                  list your playlists (歌单)
+  /open <n>                   load the n-th playlist (from /playlists)
+  /recent                     list recently played songs
   /playlist                   show the current queue
   /lyric                      show lyrics for the current song
   /status                     show player status

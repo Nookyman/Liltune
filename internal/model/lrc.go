@@ -41,3 +41,32 @@ func ParseLRC(text string) []LyricLine {
 	}
 	return lines
 }
+
+// MergeTranslation merges a translated LRC (tlyric) into the original lines by
+// matching timestamps, so foreign-language songs show their translation under
+// the original text.
+func MergeTranslation(lines []LyricLine, tlyric string) []LyricLine {
+	trans := ParseLRC(tlyric)
+	if len(trans) == 0 {
+		return lines
+	}
+	byTime := make(map[float64]string, len(trans))
+	for _, t := range trans {
+		if t.Time > 0 && t.Text != "" {
+			byTime[t.Time] = t.Text
+		}
+	}
+	if len(byTime) == 0 {
+		return lines
+	}
+	out := make([]LyricLine, len(lines))
+	copy(out, lines)
+	for i := range out {
+		if out[i].Time > 0 {
+			if tr, ok := byTime[out[i].Time]; ok && tr != out[i].Text {
+				out[i].Translation = tr
+			}
+		}
+	}
+	return out
+}
