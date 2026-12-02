@@ -3,11 +3,12 @@ package model
 
 // Song is a searchable/playable track.
 type Song struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Artists string `json:"artists"`
-	Album   string `json:"album"`
-	VIP     bool   `json:"vip"`
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Artists  string  `json:"artists"`
+	Album    string  `json:"album"`
+	VIP      bool    `json:"vip"`
+	Duration float64 `json:"duration,omitempty"` // seconds (0 = unknown)
 }
 
 // Playlist is a user playlist (歌单) summary.

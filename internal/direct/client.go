@@ -2,6 +2,7 @@ package direct
 
 import (
 	"crypto/md5"
+	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -32,6 +33,9 @@ type Client struct {
 	base string
 	http *http.Client
 
+	deviceID string // stable per-process anonymous device id (52 hex chars)
+	realIP   string // derived China IP, sent as X-Real-IP to avoid risk control
+
 	mu          sync.Mutex
 	loginCookie string // "MUSIC_U=...; __csrf=..." persisted across runs
 }
@@ -44,10 +48,14 @@ func NewClient() *Client {
 // newClient builds a Client for base (overridable for tests).
 func newClient(base string) *Client {
 	jar, _ := cookiejar.New(nil)
-	return &Client{
-		base: strings.TrimRight(base, "/"),
-		http: &http.Client{Timeout: 30 * time.Second, Jar: jar},
+	c := &Client{
+		base:     strings.TrimRight(base, "/"),
+		http:     &http.Client{Timeout: 30 * time.Second, Jar: jar},
+		deviceID: genDeviceID(),
 	}
+	c.realIP = cnIP(c.deviceID)
+	c.ensureAnonCookies()
+	return c
 }
 
 // NewClientForTest returns a Client pointed at a local server (for tests).
@@ -118,6 +126,10 @@ func (c *Client) Get(path string, q url.Values) ([]byte, error) {
 		return c.recentSongs(q)
 	case "/playlist/tracks":
 		return c.playlistTracks(q)
+	case "/login/qr/key":
+		return c.qrKey()
+	case "/login/qr/check":
+		return c.qrCheck(q)
 	case "/login/cellphone":
 		return c.cellphoneLogin(q)
 	case "/login":
@@ -213,6 +225,72 @@ func (c *Client) playlistTracks(q url.Values) ([]byte, error) {
 		"imme":     true,
 	}
 	return c.weapiPost("/weapi/playlist/manipulate/tracks", data)
+}
+
+func (c *Client) qrKey() ([]byte, error) {
+	body, err := c.weapiPost("/weapi/login/qrcode/unikey", map[string]any{"type": 3})
+	if err != nil {
+		return nil, err
+	}
+	var unikey string
+	var flat struct {
+		Unikey string `json:"unikey"`
+	}
+	if json.Unmarshal(body, &flat) == nil && flat.Unikey != "" {
+		unikey = flat.Unikey
+	} else {
+		var nested struct {
+			Data struct {
+				Unikey string `json:"unikey"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(body, &nested) == nil {
+			unikey = nested.Data.Unikey
+		}
+	}
+	if unikey == "" {
+		return nil, fmt.Errorf("direct: empty qr unikey (resp=%s)", body)
+	}
+	return json.Marshal(map[string]any{"data": map[string]any{"unikey": unikey}})
+}
+
+func (c *Client) qrCheck(q url.Values) ([]byte, error) {
+	body, err := c.weapiPost("/weapi/login/qrcode/client/login", map[string]any{"type": 3, "key": q.Get("key")})
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if json.Unmarshal(body, &m) != nil {
+		return body, nil
+	}
+	if code, ok := m["code"].(float64); ok && int(code) == 803 {
+		if ck := c.jarCookieString(); ck != "" {
+			m["cookie"] = ck
+			if rebuilt, err := json.Marshal(m); err == nil {
+				return rebuilt, nil
+			}
+		}
+	}
+	return body, nil
+}
+
+// jarCookieString returns the session cookies (MUSIC_U/__csrf/MUSIC_A) for the
+// base host, as a "k=v; k2=v2" string.
+func (c *Client) jarCookieString() string {
+	u, err := url.Parse(c.base + "/")
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, ck := range c.http.Jar.Cookies(u) {
+		switch ck.Name {
+		case "MUSIC_U", "__csrf", "MUSIC_A":
+			if ck.Value != "" {
+				parts = append(parts, ck.Name+"="+ck.Value)
+			}
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (c *Client) cellphoneLogin(q url.Values) ([]byte, error) {
@@ -320,6 +398,99 @@ func (c *Client) setHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", browserUA)
 	req.Header.Set("Referer", c.base+"/")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("X-Real-IP", c.realIP)
+	req.Header.Set("X-Forwarded-For", c.realIP)
+}
+
+// genDeviceID returns a 52-char uppercase-hex device id (mirrors api-enhanced
+// generateDeviceId).
+func genDeviceID() string {
+	const hexChars = "0123456789ABCDEF"
+	b := make([]byte, 52)
+	buf := make([]byte, 52)
+	_, _ = crand.Read(buf)
+	for i := range b {
+		b[i] = hexChars[int(buf[i])%16]
+	}
+	return string(b)
+}
+
+// cnIP derives a stable China IP from the device id, sent as X-Real-IP so
+// NetEase's risk control (which would otherwise return 8821) sees a CN client.
+func cnIP(deviceID string) string {
+	seed := 0
+	for i := 0; i < 8 && i < len(deviceID); i++ {
+		seed = seed*16 + hexVal(deviceID[i])
+	}
+	return fmt.Sprintf("116.%d.%d.%d", 25+seed%70, 1+(seed/70)%255, 1+(seed/(70*255))%255)
+}
+
+func hexVal(ch byte) int {
+	switch {
+	case ch >= '0' && ch <= '9':
+		return int(ch - '0')
+	case ch >= 'A' && ch <= 'F':
+		return int(ch-'A') + 10
+	}
+	return 0
+}
+
+// ensureAnonCookies injects the anonymous device context cookies that the login
+// endpoints expect (mirrors api-enhanced processCookieObject).
+func (c *Client) ensureAnonCookies() {
+	nuid := randomHex(32)
+	now := time.Now().UnixMilli()
+	rand6 := randomLower(6)
+	c.injectCookieMap(map[string]string{
+		"deviceId":      c.deviceID,
+		"os":            "pc",
+		"appver":        "3.1.17.204416",
+		"osver":         "Microsoft-Windows-10-Professional-build-19045-64bit",
+		"channel":       "netease",
+		"__remember_me": "true",
+		"_ntes_nuid":    nuid,
+		"_ntes_nnid":    fmt.Sprintf("%s,%d", nuid, now),
+		"WNMCID":        fmt.Sprintf("%s.%d.01.0", rand6, now),
+		"WEVNSM":        "1.0.0",
+	})
+}
+
+// injectCookieMap adds each key/value as a host cookie for the base host.
+func (c *Client) injectCookieMap(m map[string]string) {
+	u, err := url.Parse(c.base + "/")
+	if err != nil {
+		return
+	}
+	var cookies []*http.Cookie
+	for k, v := range m {
+		cookies = append(cookies, &http.Cookie{Name: k, Value: v, Path: "/"})
+	}
+	if len(cookies) > 0 {
+		c.http.Jar.SetCookies(u, cookies)
+	}
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := crand.Read(b); err != nil {
+		return fmt.Sprintf("%064x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
+func randomLower(n int) string {
+	const letters = "abcdefghijklmnopqrstuvwxyz"
+	b := make([]byte, n)
+	if _, err := crand.Read(b); err != nil {
+		for i := range b {
+			b[i] = letters[i%len(letters)]
+		}
+		return string(b)
+	}
+	for i := range b {
+		b[i] = letters[int(b[i])%len(letters)]
+	}
+	return string(b)
 }
 
 func md5Hex(s string) string {

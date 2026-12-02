@@ -16,6 +16,7 @@ import (
 	"netease/internal/audio"
 	"netease/internal/model"
 	"netease/internal/player"
+	"netease/internal/qr"
 )
 
 const searchLimit = 30
@@ -44,6 +45,8 @@ type Controller struct {
 	searchKeyword string
 	searchOffset  int
 	searchTotal   int
+
+	qrKey string // pending QR-login unikey
 
 	accountName string
 	currentSong *model.Song
@@ -123,9 +126,10 @@ func (c *Controller) saveCookie(ck string) {
 type cloudSearchResp struct {
 	Result struct {
 		Songs []struct {
-			ID      int    `json:"id"`
-			Name    string `json:"name"`
-			Artists []struct {
+			ID       int    `json:"id"`
+			Name     string `json:"name"`
+			Duration int    `json:"duration"` // milliseconds
+			Artists  []struct {
 				Name string `json:"name"`
 			} `json:"ar"`
 			Album struct {
@@ -177,11 +181,12 @@ func (c *Controller) search(keyword string, offset int) ([]model.Song, int, erro
 			}
 		}
 		songs = append(songs, model.Song{
-			ID:      strconv.Itoa(s.ID),
-			Name:    s.Name,
-			Artists: strings.Join(artists, " / "),
-			Album:   s.Album.Name,
-			VIP:     s.Fee > 0,
+			ID:       strconv.Itoa(s.ID),
+			Name:     s.Name,
+			Artists:  strings.Join(artists, " / "),
+			Album:    s.Album.Name,
+			VIP:      s.Fee > 0,
+			Duration: float64(s.Duration) / 1000,
 		})
 	}
 	return songs, resp.Result.SongCount, nil
@@ -250,7 +255,7 @@ func (c *Controller) Play(song model.Song) error {
 	if song.ID == "" {
 		return fmt.Errorf("song has no id")
 	}
-	u, dur, err := c.resolve(song.ID)
+	u, dur, err := c.resolve(song.ID, song.Duration)
 	if err != nil {
 		return err
 	}
@@ -280,19 +285,25 @@ func (c *Controller) Play(song model.Song) error {
 }
 
 // resolve looks up the playable URL (with the unblock fallback) and the track
-// duration. It deliberately takes no lock: these are plain HTTP reads (level is
-// fixed at construction, the client is internally synchronized) and holding the
-// controller lock through them would stall the 500ms status poll.
-func (c *Controller) resolve(id string) (string, float64, error) {
+// duration. hintDur (from the search result, when available) avoids an extra
+// /song/detail round-trip. It deliberately takes no lock: these are plain HTTP
+// reads and holding the controller lock would stall the 500ms status poll.
+func (c *Controller) resolve(id string, hintDur float64) (string, float64, error) {
 	u, err := c.songURL(id)
 	if err != nil {
 		return "", 0, err
 	}
-	return u, c.durationOf(id), nil
+	dur := hintDur
+	if dur <= 0 {
+		dur = c.durationOf(id)
+	}
+	return u, dur, nil
 }
 
-// prepare returns a playable source: the cached local file when possible,
-// otherwise the remote URL (so a slow or failing download never blocks play).
+// prepare returns a playable source. A cached local file is used when available;
+// otherwise the remote URL is returned immediately (streaming) and the track is
+// downloaded into the cache in the background for the next play. This keeps song
+// switching snappy instead of blocking on a download.
 func (c *Controller) prepare(id, rawURL string) string {
 	c.mu.Lock()
 	cache := c.cache
@@ -303,16 +314,13 @@ func (c *Controller) prepare(id, rawURL string) string {
 	if p, ok := cache.Lookup(id); ok {
 		return p
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
-	defer cancel()
-	p, err := cache.Get(ctx, id, rawURL)
-	if err != nil {
-		if c.debug {
-			fmt.Fprintf(os.Stderr, "audio: download %s failed, streaming: %v\n", id, err)
-		}
-		return rawURL
-	}
-	return p
+	// 未命中：后台下载，立即返回 URL 流式播放（mpv 的 --cache 会缓冲）。
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+		defer cancel()
+		_, _ = cache.Get(ctx, id, rawURL)
+	}()
+	return rawURL
 }
 
 // prefetchNext downloads the next track in the background so skipping ahead is
@@ -379,7 +387,8 @@ func (c *Controller) durationOf(id string) float64 {
 }
 
 // songURL resolves a playable URL, falling back to the unblock (解灰) source
-// when the standard request returns nothing.
+// and finally to the public 128k outer URL (the same trick musicbox uses), so a
+// track that weapi cannot resolve still plays.
 func (c *Controller) songURL(id string) (string, error) {
 	u, err := c.songURLWith(id, false)
 	if err == nil && u != "" {
@@ -396,7 +405,8 @@ func (c *Controller) songURL(id string) (string, error) {
 		}
 		return "", err2
 	}
-	return "", nil
+	// 兜底：公开 128k URL，无需登录也能播（musicbox 同款）。
+	return fmt.Sprintf("http://music.163.com/song/media/outer/url?id=%s.mp3", id), nil
 }
 
 func (c *Controller) songURLWith(id string, unblock bool) (string, error) {
@@ -793,6 +803,77 @@ func (c *Controller) AddSongToPlaylist(songID, playlistID string) error {
 
 // ---------------------------------------------------------------------------
 // Login
+
+// LoginQR fetches a fresh login unikey and returns the URL to encode. Scanning
+// it with the NetEase app or WeChat completes the login. The TUI renders it at
+// the terminal's current size.
+func (c *Controller) LoginQR() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	body, err := c.cli.Get("/login/qr/key", nil)
+	if err != nil {
+		return "", err
+	}
+	var keyResp struct {
+		Data struct {
+			Unikey string `json:"unikey"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &keyResp); err != nil {
+		return "", err
+	}
+	unikey := keyResp.Data.Unikey
+	if unikey == "" {
+		return "", fmt.Errorf("empty qr unikey (resp=%s)", string(body))
+	}
+	c.qrKey = unikey
+	return qr.LoginURL(unikey), nil
+}
+
+// PollQRLogin polls /login/qr/check once. Returns "waiting", "scanned",
+// "expired" or "success"; on success the login cookie is stored and persisted.
+func (c *Controller) PollQRLogin() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.qrKey == "" {
+		return "", fmt.Errorf("no pending QR login")
+	}
+	body, err := c.cli.Get("/login/qr/check", url.Values{"key": {c.qrKey}})
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Cookie  string `json:"cookie"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return "", err
+	}
+	switch resp.Code {
+	case 800:
+		c.qrKey = ""
+		return "expired", nil
+	case 801:
+		return "waiting", nil
+	case 802:
+		return "scanned", nil
+	case 803:
+		c.qrKey = ""
+		if resp.Cookie == "" {
+			return "", fmt.Errorf("扫码成功但接口没有返回登录 cookie，请重试")
+		}
+		c.cli.SetCookie(resp.Cookie)
+		c.saveCookie(resp.Cookie)
+		if ok, err := c.loggedInLocked(); err == nil && !ok {
+			return "", fmt.Errorf("扫码成功但 cookie 未被网易云接受，请重试")
+		}
+		return "success", nil
+	default:
+		return "", fmt.Errorf("qr check returned code %d (%s)", resp.Code, resp.Message)
+	}
+}
 
 // LoginPassword signs in with phone + password or email + password.
 func (c *Controller) LoginPassword(account, password string) error {

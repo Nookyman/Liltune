@@ -1,6 +1,6 @@
 # netease — 网易云音乐终端播放器
 
-一个 Go 写的终端网易云播放器：搜索、播放、歌词、浏览器登录，跑在 Linux / macOS / Windows 上。
+一个 Go 写的终端网易云播放器：搜索、播放、歌词、扫码登录，跑在 Linux / macOS / Windows 上。
 
 它**直接和 music.163.com 通信**（搜索 / 取播放地址 / 歌词 / 登录），用本机 **mpv 或 ffplay** 出声。**不需要浏览器，也不需要另外跑 API 服务**，无头虚拟机、只装了 Firefox 的机器都能用。
 
@@ -20,7 +20,7 @@
    ./netease                # Linux / macOS
    netease.exe              # Windows（双击或在终端里运行）
    ```
-4. **首次运行会自动打开浏览器登录页**，在浏览器里登录网易云（扫码/手机号/微信都行），登录成功后自动回到终端，然后直接输入歌名回车播放。
+4. 首页选「登录」（或输入 `/login`），终端显示二维码，用**网易云 App 或微信**扫码登录，然后直接输入歌名回车播放。
 
 登录态会保存到本地数据目录，**一次登录、重启后保持**（下次启动自动登录，不再弹窗）。
 
@@ -33,24 +33,23 @@
 
 ## 登录方式（登录一次，长期保持）
 
-**默认：浏览器自动登录。** 启动时若未登录，程序会自动打开一个浏览器窗口，你在里面登录网易云（网易云 App 扫码 / 微信 / 手机号密码都行），登录成功后程序自动读取登录态并保存，下次启动直接进入、不再弹窗。
+**默认：终端二维码登录。** 首页选「登录」或输入 `/login`，终端会显示二维码，用**网易云音乐 App 或微信**扫码即可登录。登录态保存在本地，下次启动自动登录，不用反复扫码。
 
 | 命令 | 说明 |
 |---|---|
-| `/login` | 打开浏览器登录页（重新登录 / 切换账号） |
+| `/login` | 终端二维码登录（网易云 App 或微信扫码） |
 | `/login password [账号 密码]` | 账号密码登录（不带参数弹出输入框，密码不回显） |
-| `/login cookie MUSIC_U=...` | 粘贴浏览器里的 `MUSIC_U` cookie（兜底，一般用不到） |
+| `/login cookie MUSIC_U=...` | 粘贴浏览器里的 `MUSIC_U` cookie（兜底） |
 
 > 说明：
 > - 登录态保存在本地数据目录的 `ncm_cookie` 文件里，重启后自动读取。
-> - 浏览器登录需要一个 Chrome / Edge / Chromium / Brave 浏览器（Windows 自带 Edge）。
-> - 网易云现在基本**必须登录才能播放**，且部分歌曲受版权/地区限制。
+> - 二维码 2 分钟过期，过期后重新 `/login` 即可。
 > - 网易云现在基本**必须登录才能播放**，且部分歌曲受版权/地区限制。
 
 ## 命令与快捷键
 
 ```text
-/login [账号 密码]   登录（默认打开浏览器登录页）
+/login [账号 密码]   登录（默认终端二维码）
 /search 晴天         搜索歌曲
 /play 1              播放第 1 个搜索结果
 /pause | /resume | /stop
@@ -128,8 +127,7 @@ monitor.alsa.rules = [
 然后 `systemctl --user restart wireplumber pipewire pipewire-pulse`。
 
 **登录失败 / 搜索没结果**
-- 网易云接口只对国内网络稳定；境外网络请在系统层面配代理。
-- 浏览器登录需要一个 Chrome / Edge / Chromium / Brave（Windows 自带 Edge）。
+- 网易云接口只对国内网络稳定；境外网络请在系统层面配代理，不需要浏览器。
 - 兜底：用浏览器登录 music.163.com，从 DevTools 里复制 `MUSIC_U`，然后 `/login cookie MUSIC_U=...`。
 
 ## 项目结构
@@ -138,7 +136,7 @@ monitor.alsa.rules = [
 cmd/netease       程序入口（配置、装配、启动、自动登录）
 internal/direct   直连 music.163.com 的客户端（weapi 加密 + 公开接口）
 internal/ncm      音乐源控制器（搜索/播放/队列/歌词/登录/喜欢）
-internal/browser  浏览器探测 + chromedp 登录页驱动
+internal/qr       终端二维码渲染（按窗口大小自适应）
 internal/audio    本地播放器（mpv IPC / ffplay）+ 音轨缓存
 internal/core     引擎、状态、命令层、事件总线
 internal/tui      Bubble Tea 界面

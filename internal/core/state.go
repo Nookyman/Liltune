@@ -17,6 +17,7 @@ type StateManager struct {
 	lyrics       []model.LyricLine
 	lyricVisible bool
 	message      string
+	loginQR      string
 	page         int
 	pages        int
 }
@@ -101,6 +102,21 @@ func (s *StateManager) Message() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.message
+}
+
+// SetLoginQR stores the pending login QR code for terminal display. An empty
+// value clears it.
+func (s *StateManager) SetLoginQR(qr string) {
+	s.mu.Lock()
+	s.loginQR = qr
+	s.mu.Unlock()
+}
+
+// LoginQR returns the pending login QR code, or "" when none is pending.
+func (s *StateManager) LoginQR() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loginQR
 }
 
 // SetPage stores the current search page number (1-based) and total pages.

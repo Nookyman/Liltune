@@ -14,13 +14,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"netease/internal/api"
 	"netease/internal/audio"
-	"netease/internal/browser"
 	"netease/internal/config"
 	"netease/internal/core"
 	"netease/internal/direct"
@@ -101,44 +99,11 @@ func main() {
 	ctrl := ncm.NewController(cfg.Backend.Level, filepath.Join(dataDir, "ncm_cookie"), cfg.Debug, queue, direct.NewClient())
 	ctrl.ConfigureAudio(pl, cache, cfg.Backend.Prefetch)
 
-	// 启动时自动登录：已登录直接进入；未登录则自动弹出浏览器登录页，登录成功后
-	// 自动保存登录态，下次启动直接进入（不再要求扫码或手动复制 cookie）。
-	if ok, err := ctrl.IsLoggedIn(); err != nil || !ok {
-		log.Printf("未登录：正在打开浏览器登录页，请在浏览器里完成登录...")
-		info, err := browser.Resolve("auto", "")
-		if err != nil {
-			log.Fatalf("自动登录需要 Chrome/Edge 浏览器（%v）。请安装一个后重试，或用 /login cookie 手动登录", err)
-		}
-		mgr := browser.NewManager(info, false, filepath.Join(dataDir, "browser"), cfg.Debug)
-		loginCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		cookie, lerr := browser.Login(loginCtx, mgr, 5*time.Minute)
-		cancel()
-		mgr.Close()
-		if lerr != nil {
-			log.Fatalf("浏览器登录失败: %v", lerr)
-		}
-		if err := ctrl.ImportCookie(cookie); err != nil {
-			log.Fatalf("登录 cookie 无效: %v", err)
-		}
-		log.Printf("登录成功，登录态已保存，下次启动自动登录 ✓")
-	}
-
 	engine := core.NewEngine(cfg, ctrl, queue)
 	if st != nil {
 		engine.SetStore(st)
 		engine.RestoreQueue()
 	}
-
-	// 让 /login 命令也能触发浏览器登录（默认启动时已自动处理登录）。
-	engine.Cmds.SetBrowserLogin(func(ctx context.Context, timeout time.Duration) (string, error) {
-		info, err := browser.Resolve("auto", "")
-		if err != nil {
-			return "", err
-		}
-		mgr := browser.NewManager(info, false, filepath.Join(dataDir, "browser"), cfg.Debug)
-		defer mgr.Close()
-		return browser.Login(ctx, mgr, timeout)
-	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

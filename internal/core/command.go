@@ -1,12 +1,12 @@
 package core
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"netease/internal/model"
@@ -26,19 +26,14 @@ type CommandManager struct {
 	queue *player.Queue
 	store *store.Store
 
-	// browserLogin opens a browser window for the user to sign in and returns
-	// the resulting cookie. Set by the caller (main); nil disables /login.
-	browserLogin func(ctx context.Context, timeout time.Duration) (string, error)
+	// qrGen tracks the active QR-login attempt, so a stale background poller can
+	// stop quietly when a newer login/cancel supersedes it.
+	qrGen atomic.Uint64
 }
 
 // NewCommandManager wires a command manager to its collaborators.
 func NewCommandManager(b *ncm.Controller, s *StateManager, q *player.Queue) *CommandManager {
 	return &CommandManager{b: b, state: s, queue: q}
-}
-
-// SetBrowserLogin installs the browser-login flow used by the default /login.
-func (m *CommandManager) SetBrowserLogin(fn func(ctx context.Context, timeout time.Duration) (string, error)) {
-	m.browserLogin = fn
 }
 
 // Execute parses and runs a slash command, returning a user-facing message.
@@ -168,10 +163,12 @@ func (m *CommandManager) RefreshLogin() {
 
 func (m *CommandManager) cmdLogin(args []string) (string, error) {
 	if len(args) == 0 {
-		// Default: open a browser window at the NetEase login page.
-		return m.loginBrowser()
+		// Default: in-terminal QR code, scannable with the NetEase app or WeChat.
+		return m.loginQR()
 	}
 	switch strings.ToLower(args[0]) {
+	case "qr", "code", "scan", "二维码":
+		return m.loginQR()
 	case "password", "pwd", "账号", "密码":
 		if len(args) < 3 {
 			return "", fmt.Errorf("用法: /login password <账号> <密码>（在终端里直接输入 /login password 会弹出输入框，密码不会回显、也不会进 shell 历史）")
@@ -187,29 +184,24 @@ func (m *CommandManager) cmdLogin(args []string) (string, error) {
 		if len(args) >= 2 {
 			return m.loginPassword(args[0], args[1])
 		}
-		return "", fmt.Errorf("未知的登录方式 %q（可选: /login [password|cookie]）", args[0])
+		return "", fmt.Errorf("未知的登录方式 %q（可选: /login [qr|password|cookie]）", args[0])
 	}
 }
 
-// loginBrowser opens a browser window for the user to sign in and adopts the
-// resulting session cookie.
-func (m *CommandManager) loginBrowser() (string, error) {
+// loginQR starts the QR login flow (NetEase app or WeChat scan).
+func (m *CommandManager) loginQR() (string, error) {
 	if ok, err := m.b.IsLoggedIn(); err == nil && ok {
 		m.RefreshLogin()
 		return "已登录", nil
 	}
-	if m.browserLogin == nil {
-		return "", fmt.Errorf("浏览器登录不可用（未配置浏览器）")
-	}
-	cookie, err := m.browserLogin(context.Background(), 5*time.Minute)
+	qrURL, err := m.b.LoginQR()
 	if err != nil {
 		return "", err
 	}
-	if err := m.b.ImportCookie(cookie); err != nil {
-		return "", err
-	}
-	m.RefreshLogin()
-	return "已登录 ✓", nil
+	m.state.SetLoginQR(qrURL)
+	gen := m.qrGen.Add(1)
+	go m.pollQRLogin(gen)
+	return "请用网易云音乐 App 或微信扫码登录", nil
 }
 
 // loginPassword signs in with an account + password (phone or e-mail).
@@ -220,6 +212,8 @@ func (m *CommandManager) loginPassword(account, password string) (string, error)
 	if err := m.b.LoginPassword(account, password); err != nil {
 		return "", err
 	}
+	m.qrGen.Add(1)
+	m.state.SetLoginQR("")
 	m.RefreshLogin()
 	if ok, _ := m.b.IsLoggedIn(); !ok {
 		return "", fmt.Errorf("账号密码已提交，但会话没有生效（可能需要手机验证码或密码错误）")
@@ -238,8 +232,65 @@ func (m *CommandManager) loginCookie(cookie string) (string, error) {
 	if err := m.b.ImportCookie(cookie); err != nil {
 		return "", err
 	}
+	m.qrGen.Add(1)
+	m.state.SetLoginQR("")
 	m.RefreshLogin()
 	return "已登录 ✓", nil
+}
+
+// CancelQRLogin stops any in-flight QR login and closes the popup.
+func (m *CommandManager) CancelQRLogin() {
+	m.qrGen.Add(1)
+	m.state.SetLoginQR("")
+	m.state.SetMessage("已取消扫码登录")
+}
+
+// pollQRLogin polls the QR check endpoint in the background until the scan is
+// confirmed, expires or fails.
+func (m *CommandManager) pollQRLogin(gen uint64) {
+	misses := 0
+	for {
+		if m.qrGen.Load() != gen {
+			return
+		}
+		if ok, err := m.b.IsLoggedIn(); err == nil && ok {
+			m.finishLogin()
+			return
+		}
+		status, err := m.b.PollQRLogin()
+		if err != nil {
+			misses++
+			if misses < 3 {
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			m.state.SetLoginQR("")
+			m.state.SetMessage("error: QR login: " + err.Error())
+			return
+		}
+		misses = 0
+		switch status {
+		case "waiting":
+			time.Sleep(2 * time.Second)
+		case "scanned":
+			m.state.SetMessage("已扫码，请在手机上确认...")
+			time.Sleep(1 * time.Second)
+		case "expired":
+			m.state.SetLoginQR("")
+			m.state.SetMessage("二维码已过期，请重新 /login")
+			return
+		case "success":
+			m.finishLogin()
+			return
+		}
+	}
+}
+
+// finishLogin clears the QR, refreshes login state and reports success.
+func (m *CommandManager) finishLogin() {
+	m.state.SetLoginQR("")
+	m.RefreshLogin()
+	m.state.SetMessage("已登录 ✓")
 }
 
 func (m *CommandManager) cmdSearch(args []string) (string, error) {

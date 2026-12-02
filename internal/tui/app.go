@@ -45,6 +45,9 @@ type Model struct {
 	pendingAddSong *model.Song
 	addFrom        Page
 
+	qrVisible bool      // last rendered state of the QR login popup
+	qrSince   time.Time // when the current QR was requested
+
 	spinner    spinner.Model
 	loading    bool
 	loadingMsg string
@@ -97,9 +100,24 @@ type tickMsg time.Time
 // commandDoneMsg is sent when an asynchronous command finishes.
 type commandDoneMsg struct{}
 
-// Update handles messages and delegates to the inner update loop.
+// Update handles messages and forces a full repaint whenever the QR login popup
+// appears or disappears.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	return m.update(msg)
+	next, cmd := m.update(msg)
+	showing := m.engine.State.LoginQR() != ""
+	if showing != m.qrVisible {
+		m.qrVisible = showing
+		if showing {
+			m.qrSince = time.Now()
+		} else {
+			m.qrSince = time.Time{}
+		}
+		if cmd == nil {
+			return next, tea.ClearScreen
+		}
+		return next, tea.Batch(cmd, tea.ClearScreen)
+	}
+	return next, cmd
 }
 
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -129,6 +147,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.loginPrompt != nil {
 			return m.updateLoginPrompt(msg)
+		}
+		// QR 登录弹窗：Esc 取消，其他键忽略。
+		if m.engine.State.LoginQR() != "" {
+			if msg.Type == tea.KeyEsc {
+				m.engine.Cmds.CancelQRLogin()
+			}
+			return m, nil
 		}
 		return m.handleKey(msg)
 	}
