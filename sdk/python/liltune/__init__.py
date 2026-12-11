@@ -1,4 +1,4 @@
-"""Python SDK for the netease terminal NetEase Cloud Music agent."""
+"""Python SDK for the liltune terminal music player."""
 
 from .client import DEFAULT_ADDRESS, MusicClient
 from .exceptions import MusicError

@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/http"
 
-	"netease/internal/core"
+	"liltune/internal/core"
 )
 
 // Server is the local HTTP API server.

@@ -13,16 +13,15 @@ import (
 	"sync"
 	"time"
 
-	"netease/internal/audio"
-	"netease/internal/model"
-	"netease/internal/player"
-	"netease/internal/qr"
+	"liltune/internal/audio"
+	"liltune/internal/model"
+	"liltune/internal/player"
+	"liltune/internal/qr"
 )
 
 const searchLimit = 30
 
-// fetchTimeout bounds how long a track download may take before playback falls
-// back to streaming the remote URL directly.
+// Limit each background download independently.
 const fetchTimeout = 45 * time.Second
 
 // Controller is the music source and playback engine. It talks to music.163.com
@@ -36,11 +35,9 @@ type Controller struct {
 
 	cookiePath string
 
-	// mu guards the mutable fields below. Public methods lock it once and call
-	// unexported helpers that assume it is held (so no method ever re-acquires it
-	// and deadlocks). Network work (song URL, downloads) happens outside the lock
-	// so the 500ms status poll keeps flowing.
-	mu sync.Mutex
+	// Keep login requests and playback polling independent.
+	loginMu sync.Mutex // qrKey, accountName and login transactions
+	mu      sync.Mutex
 
 	searchKeyword string
 	searchOffset  int
@@ -54,9 +51,10 @@ type Controller struct {
 	autoDoneID  string
 	audioDur    float64
 
-	audio    audio.Player
-	cache    *audio.Cache
-	prefetch bool
+	audio       audio.Player
+	cache       *audio.Cache
+	prefetch    bool
+	cancelCache context.CancelFunc
 }
 
 // NewController builds a Controller on the given music-source Client (normally
@@ -90,6 +88,9 @@ func (c *Controller) ConfigureAudio(p audio.Player, cache *audio.Cache, prefetch
 // Close releases the native player.
 func (c *Controller) Close() error {
 	c.mu.Lock()
+	if c.cancelCache != nil {
+		c.cancelCache()
+	}
 	p := c.audio
 	c.mu.Unlock()
 	if p != nil {
@@ -128,6 +129,7 @@ type cloudSearchResp struct {
 		Songs []struct {
 			ID       int    `json:"id"`
 			Name     string `json:"name"`
+			DT       int    `json:"dt"`
 			Duration int    `json:"duration"` // milliseconds
 			Artists  []struct {
 				Name string `json:"name"`
@@ -186,7 +188,7 @@ func (c *Controller) search(keyword string, offset int) ([]model.Song, int, erro
 			Artists:  strings.Join(artists, " / "),
 			Album:    s.Album.Name,
 			VIP:      s.Fee > 0,
-			Duration: float64(s.Duration) / 1000,
+			Duration: float64(max(s.Duration, s.DT)) / 1000,
 		})
 	}
 	return songs, resp.Result.SongCount, nil
@@ -255,135 +257,100 @@ func (c *Controller) Play(song model.Song) error {
 	if song.ID == "" {
 		return fmt.Errorf("song has no id")
 	}
-	u, dur, err := c.resolve(song.ID, song.Duration)
-	if err != nil {
-		return err
+	c.mu.Lock()
+	cache := c.cache
+	c.mu.Unlock()
+	var src string
+	if cache != nil {
+		src, _ = cache.Lookup(song.ID)
 	}
-	if u == "" {
-		if c.cli.Cookie() == "" {
-			return fmt.Errorf("需要先登录：输入 /login 扫码，或用 /login cookie MUSIC_U=... 粘贴登录态")
+	cached := src != ""
+	if !cached {
+		u, err := c.songURL(song.ID)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("%s - %s 拿不到可播放地址（无版权或需要会员）；可以换一首，或把 level 调到 standard", song.Name, song.Artists)
+		if u == "" {
+			if c.cli.Cookie() == "" {
+				return fmt.Errorf("需要先登录：输入 /login 扫码，或用 /login cookie MUSIC_U=... 粘贴登录态")
+			}
+			return fmt.Errorf("%s - %s 拿不到可播放地址（无版权或需要会员）；可以换一首，或把 level 调到 standard", song.Name, song.Artists)
+		}
+		src = u
 	}
-	src := c.prepare(song.ID, u)
-
+	dur := song.Duration
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.currentSong = &song
-	c.autoDoneID = ""
-	c.audioDur = dur
 	if c.audio == nil {
 		return fmt.Errorf("未配置音频播放器：请安装 mpv（推荐）或 ffmpeg/ffplay 后重新启动")
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var ready <-chan struct{}
+	enabled := cache != nil && cache.Dir() != ""
+	if enabled && !cached {
+		// Fall back to direct streaming when loopback sockets are unavailable.
+		if stream, done, err := cache.Stream(ctx, song.ID, src); err == nil {
+			src, ready = stream, done
+		}
+	}
 	if err := c.audio.Play(src, dur); err != nil {
+		cancel()
 		return err
 	}
-	if c.prefetch {
-		go c.prefetchNext()
+	if c.cancelCache != nil {
+		c.cancelCache()
+	}
+	c.cancelCache = cancel
+	c.currentSong = &song
+	c.autoDoneID = ""
+	c.audioDur = dur
+	if enabled && c.prefetch && (cached || ready != nil) {
+		if next := c.nextCacheID(song.ID); next != "" && next != song.ID {
+			go c.prefetchTrack(ctx, cache, next, ready)
+		}
 	}
 	return nil
 }
 
-// resolve looks up the playable URL (with the unblock fallback) and the track
-// duration. hintDur (from the search result, when available) avoids an extra
-// /song/detail round-trip. It deliberately takes no lock: these are plain HTTP
-// reads and holding the controller lock would stall the 500ms status poll.
-func (c *Controller) resolve(id string, hintDur float64) (string, float64, error) {
-	u, err := c.songURL(id)
-	if err != nil {
-		return "", 0, err
+// Snapshot the selection before starting background work. The command layer
+// may still be committing the selected index when Play returns.
+func (c *Controller) nextCacheID(id string) string {
+	if c.mode == model.ModeShuffle || c.mode == model.ModeLoopOne {
+		return ""
 	}
-	dur := hintDur
-	if dur <= 0 {
-		dur = c.durationOf(id)
-	}
-	return u, dur, nil
-}
-
-// prepare returns a playable source. A cached local file is used when available;
-// otherwise the remote URL is returned immediately (streaming) and the track is
-// downloaded into the cache in the background for the next play. This keeps song
-// switching snappy instead of blocking on a download.
-func (c *Controller) prepare(id, rawURL string) string {
-	c.mu.Lock()
-	cache := c.cache
-	c.mu.Unlock()
-	if cache == nil {
-		return rawURL
-	}
-	if p, ok := cache.Lookup(id); ok {
-		return p
-	}
-	// 未命中：后台下载，立即返回 URL 流式播放（mpv 的 --cache 会缓冲）。
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
-		defer cancel()
-		_, _ = cache.Get(ctx, id, rawURL)
-	}()
-	return rawURL
-}
-
-// prefetchNext downloads the next track in the background so skipping ahead is
-// instant and never stutters.
-func (c *Controller) prefetchNext() {
-	c.mu.Lock()
-	n := c.queue.Length()
-	cur := c.queue.CurrentIndex()
-	mode := c.mode
-	cache := c.cache
-	c.mu.Unlock()
-	if cache == nil || n == 0 {
-		return
-	}
-	next := cur + 1
-	switch mode {
-	case model.ModeLoopOne:
-		return // same track, already cached
-	case model.ModeShuffle:
-		if n > 1 {
-			for next == cur {
-				next = rand.Intn(n)
-			}
+	songs := c.queue.List()
+	for i, s := range songs {
+		if s.ID != id {
+			continue
 		}
-	case model.ModeLoop:
-		next = (cur + 1) % n
-	default:
-		if next >= n {
+		if i+1 < len(songs) {
+			return songs[i+1].ID
+		}
+		if c.mode == model.ModeLoop && len(songs) > 1 {
+			return songs[0].ID
+		}
+		break
+	}
+	return ""
+}
+
+// Do not compete with the current stream for network bandwidth.
+func (c *Controller) prefetchTrack(ctx context.Context, cache *audio.Cache, next string, ready <-chan struct{}) {
+	if ready != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case <-ready:
 		}
 	}
-	song, ok := c.queue.SongAt(next + 1)
-	if !ok || song.ID == "" {
+	if _, ok := cache.Lookup(next); ok || ctx.Err() != nil {
 		return
 	}
-	if _, hit := cache.Lookup(song.ID); hit {
-		return
+	if u, err := c.songURL(next); err == nil && u != "" && ctx.Err() == nil {
+		timeout, cancel := context.WithTimeout(ctx, fetchTimeout)
+		defer cancel()
+		_, _ = cache.Get(timeout, next, u)
 	}
-	u, err := c.songURL(song.ID)
-	if err != nil || u == "" {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
-	defer cancel()
-	_, _ = cache.Get(ctx, song.ID, u)
-}
-
-// durationOf reads the track length in seconds from /song/detail (0 when
-// unknown; the player then falls back to its own probing).
-func (c *Controller) durationOf(id string) float64 {
-	body, err := c.cli.Get("/song/detail", url.Values{"ids": {"[" + id + "]"}})
-	if err != nil {
-		return 0
-	}
-	var resp struct {
-		Songs []struct {
-			DT int `json:"dt"`
-		} `json:"songs"`
-	}
-	if json.Unmarshal(body, &resp) != nil || len(resp.Songs) == 0 {
-		return 0
-	}
-	return float64(resp.Songs[0].DT) / 1000
 }
 
 // songURL resolves a playable URL, falling back to the unblock (解灰) source
@@ -474,11 +441,6 @@ func (c *Controller) step(delta int) error {
 
 	var next int
 	switch c.mode {
-	case model.ModeLoopOne:
-		next = cur
-		if next < 0 {
-			next = 0
-		}
 	case model.ModeShuffle:
 		if n == 1 {
 			next = 0
@@ -488,8 +450,11 @@ func (c *Controller) step(delta int) error {
 				next = rand.Intn(n)
 			}
 		}
-	case model.ModeLoop:
+	case model.ModeLoop, model.ModeLoopOne:
 		next = (cur + delta + n) % n
+		if cur < 0 && delta < 0 {
+			next = n - 1
+		}
 	default: // sequential
 		next = cur + delta
 		if next < 0 {
@@ -509,6 +474,12 @@ func (c *Controller) step(delta int) error {
 	c.queue.SetCurrent(next + 1)
 	c.mu.Unlock()
 	return c.Play(song)
+}
+
+func (c *Controller) Mode() model.Mode {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mode
 }
 
 // SetMode stores the playback mode.
@@ -535,7 +506,12 @@ func (c *Controller) Status() (model.Status, error) {
 	}
 	if st.Finished && c.currentSong != nil && c.autoDoneID != c.currentSong.ID {
 		c.autoDoneID = c.currentSong.ID
-		go c.Next()
+		if c.mode == model.ModeLoopOne {
+			// Replay the actual song even if a search has replaced the visible queue.
+			go c.Play(*c.currentSong)
+		} else {
+			go c.Next()
+		}
 	}
 	dur := st.Duration
 	if dur <= 0 {
@@ -560,8 +536,6 @@ func (c *Controller) Status() (model.Status, error) {
 // Lyrics fetches LRC lyrics from /lyric and parses them. When a translated
 // track (tlyric) is present, its lines are merged under the original text.
 func (c *Controller) Lyrics(song model.Song) ([]model.LyricLine, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if song.ID == "" {
 		return nil, fmt.Errorf("song has no id")
 	}
@@ -601,8 +575,6 @@ func (c *Controller) Lyrics(song model.Song) ([]model.LyricLine, error) {
 
 // AddToPlaylist likes the song (adds it to 我喜欢的音乐) via /like.
 func (c *Controller) AddToPlaylist(song model.Song) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if song.ID == "" {
 		return fmt.Errorf("song has no id")
 	}
@@ -695,6 +667,7 @@ func (c *Controller) PlaylistSongs(id string) ([]model.Song, error) {
 				Al struct {
 					Name string `json:"name"`
 				} `json:"al"`
+				DT  int `json:"dt"`
 				Fee int `json:"fee"`
 			} `json:"tracks"`
 		} `json:"playlist"`
@@ -711,11 +684,12 @@ func (c *Controller) PlaylistSongs(id string) ([]model.Song, error) {
 			}
 		}
 		songs = append(songs, model.Song{
-			ID:      strconv.Itoa(t.ID),
-			Name:    t.Name,
-			Artists: strings.Join(artists, " / "),
-			Album:   t.Al.Name,
-			VIP:     t.Fee > 0,
+			ID:       strconv.Itoa(t.ID),
+			Name:     t.Name,
+			Artists:  strings.Join(artists, " / "),
+			Album:    t.Al.Name,
+			VIP:      t.Fee > 0,
+			Duration: float64(t.DT) / 1000,
 		})
 	}
 	return songs, nil
@@ -743,6 +717,7 @@ func (c *Controller) RecentSongs() ([]model.Song, error) {
 					Al struct {
 						Name string `json:"name"`
 					} `json:"al"`
+					DT  int `json:"dt"`
 					Fee int `json:"fee"`
 				} `json:"data"`
 			} `json:"list"`
@@ -761,11 +736,12 @@ func (c *Controller) RecentSongs() ([]model.Song, error) {
 			}
 		}
 		songs = append(songs, model.Song{
-			ID:      strconv.Itoa(d.ID),
-			Name:    d.Name,
-			Artists: strings.Join(artists, " / "),
-			Album:   d.Al.Name,
-			VIP:     d.Fee > 0,
+			ID:       strconv.Itoa(d.ID),
+			Name:     d.Name,
+			Artists:  strings.Join(artists, " / "),
+			Album:    d.Al.Name,
+			VIP:      d.Fee > 0,
+			Duration: float64(d.DT) / 1000,
 		})
 	}
 	return songs, nil
@@ -773,8 +749,6 @@ func (c *Controller) RecentSongs() ([]model.Song, error) {
 
 // AddSongToPlaylist adds a song to a specific playlist (歌单).
 func (c *Controller) AddSongToPlaylist(songID, playlistID string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if songID == "" || playlistID == "" {
 		return fmt.Errorf("歌曲或歌单 id 为空")
 	}
@@ -808,8 +782,8 @@ func (c *Controller) AddSongToPlaylist(songID, playlistID string) error {
 // it with the NetEase app or WeChat completes the login. The TUI renders it at
 // the terminal's current size.
 func (c *Controller) LoginQR() (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 
 	body, err := c.cli.Get("/login/qr/key", nil)
 	if err != nil {
@@ -834,8 +808,8 @@ func (c *Controller) LoginQR() (string, error) {
 // PollQRLogin polls /login/qr/check once. Returns "waiting", "scanned",
 // "expired" or "success"; on success the login cookie is stored and persisted.
 func (c *Controller) PollQRLogin() (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 	if c.qrKey == "" {
 		return "", fmt.Errorf("no pending QR login")
 	}
@@ -877,8 +851,8 @@ func (c *Controller) PollQRLogin() (string, error) {
 
 // LoginPassword signs in with phone + password or email + password.
 func (c *Controller) LoginPassword(account, password string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 	var path string
 	var q url.Values
 	if isPhone(account) {
@@ -921,8 +895,8 @@ func (c *Controller) LoginPassword(account, password string) error {
 // IsLoggedIn reports whether the stored cookie corresponds to a logged-in
 // account (via /login/status).
 func (c *Controller) IsLoggedIn() (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 	return c.loggedInLocked()
 }
 
@@ -958,8 +932,8 @@ func (c *Controller) loggedInLocked() (bool, error) {
 
 // AccountName returns the display name of the logged-in user ("" when unknown).
 func (c *Controller) AccountName() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 	return c.accountName
 }
 
@@ -973,8 +947,8 @@ func (c *Controller) ImportCookie(cookie string) error {
 	if !strings.Contains(cookie, "MUSIC_U=") && !strings.Contains(cookie, "MUSIC_A=") {
 		return fmt.Errorf("cookie 里没有 MUSIC_U，复制浏览器里 music.163.com 的 MUSIC_U 值（形如 MUSIC_U=xxxx）")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
 	prev := c.cli.Cookie()
 	c.cli.SetCookie(cookie)
 	ok, err := c.loggedInLocked()

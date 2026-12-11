@@ -50,6 +50,7 @@ type Status struct {
 
 // LyricLine is a single timestamped lyric line.
 type LyricLine struct {
+	Untimed     bool    `json:"-"`    // distinguish plain text from [00:00]
 	Time        float64 `json:"time"` // seconds
 	Text        string  `json:"text"`
 	Translation string  `json:"translation,omitempty"` // optional translated line

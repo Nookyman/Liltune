@@ -1,0 +1,37 @@
+name: Test player
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: [ubuntu:24.04, debian:13, linuxmintd/mint22.3-amd64:latest]
+    container: ${{ matrix.image }}
+    steps:
+      - run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git mpv ffmpeg make
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./... && go test -v ./...
+        env:
+          SDL_AUDIODRIVER: dummy
+      - run: make build && bin/liltune --version
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: choco install mpv -y --no-progress
+      - run: mpv --version
+      - run: go test -v ./...
+        env:
+          SDL_AUDIODRIVER: dummy
+      - run: go build -o liltune.exe ./cmd/liltune
+        env:
+          CGO_ENABLED: "0"
+      - run: .\liltune.exe --version

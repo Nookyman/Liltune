@@ -11,11 +11,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"netease/internal/config"
-	"netease/internal/core"
-	"netease/internal/model"
-	"netease/internal/ncm"
-	"netease/internal/player"
+	"liltune/internal/config"
+	"liltune/internal/core"
+	"liltune/internal/model"
+	"liltune/internal/ncm"
+	"liltune/internal/player"
 )
 
 // tuiFakeClient emulates the music-source endpoints the login flow touches.

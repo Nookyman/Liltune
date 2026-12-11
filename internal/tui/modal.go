@@ -8,12 +8,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"netease/internal/qr"
+	"liltune/internal/qr"
 )
 
 var modalStyle = lipgloss.NewStyle().
 	Border(lipgloss.RoundedBorder()).
-	BorderForeground(lipgloss.Color(colRed)).
+	BorderForeground(sky).
 	Padding(0, 1)
 
 // renderLoginModal draws the QR login as a bordered popup that always fits the

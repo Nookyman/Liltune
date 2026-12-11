@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
-	"netease/internal/model"
-	"netease/internal/ncm"
-	"netease/internal/player"
-	"netease/internal/store"
+	"liltune/internal/model"
+	"liltune/internal/ncm"
+	"liltune/internal/player"
+	"liltune/internal/store"
 )
 
 // ErrQuit signals that the user asked to exit the session.
@@ -28,7 +29,8 @@ type CommandManager struct {
 
 	// qrGen tracks the active QR-login attempt, so a stale background poller can
 	// stop quietly when a newer login/cancel supersedes it.
-	qrGen atomic.Uint64
+	qrGen  atomic.Uint64
+	modeMu sync.Mutex
 }
 
 // NewCommandManager wires a command manager to its collaborators.
@@ -134,16 +136,9 @@ func (m *CommandManager) RefreshStatus() {
 	if cur, ok := m.queue.Current(); ok && st.Song != nil && st.Song.ID == "" {
 		st.Song.ID = cur.ID
 	}
-	// Preserve the login flag and account name: RefreshLogin updates them
-	// separately, and Status() doesn't carry them (so they would otherwise be
-	// reset on every poll).
-	prev := m.state.Status()
-	st.LoggedIn = prev.LoggedIn
-	st.Account = prev.Account
-	if st.LoggedIn && st.Account == "" {
-		st.Account = m.b.AccountName()
+	if load := m.state.setPlayback(st); load != nil {
+		go m.loadLyrics(*st.Song, load)
 	}
-	m.state.SetStatus(st)
 }
 
 // RefreshLogin updates the logged-in flag from the session cookie.
@@ -152,13 +147,11 @@ func (m *CommandManager) RefreshLogin() {
 	if err != nil {
 		return
 	}
-	st := m.state.Status()
-	st.LoggedIn = ok
-	st.Account = ""
+	account := ""
 	if ok {
-		st.Account = m.b.AccountName()
+		account = m.b.AccountName()
 	}
-	m.state.SetStatus(st)
+	m.state.setLogin(ok, account)
 }
 
 func (m *CommandManager) cmdLogin(args []string) (string, error) {
@@ -355,29 +348,41 @@ func (m *CommandManager) cmdPlay(args []string) (string, error) {
 	}
 	m.queue.SetCurrent(idx)
 	m.saveQueue()
-	st := m.state.Status()
-	st.Song = &song
-	st.Playing = true
-	m.state.SetStatus(st)
+	m.RefreshStatus()
 	return fmt.Sprintf("playing: %s - %s", song.Name, song.Artists), nil
 }
 
 func (m *CommandManager) cmdMode(args []string) (string, error) {
+	m.modeMu.Lock()
+	defer m.modeMu.Unlock()
 	if len(args) == 0 {
-		return "", fmt.Errorf("usage: /mode <sequential|shuffle|loop|loopone>")
+		return "当前模式：" + player.ModeName(m.b.Mode()) + " · F2 切换", nil
 	}
 	name := strings.ToLower(args[0])
-	if !model.ValidMode(name) {
-		return "", fmt.Errorf("unknown mode %q (want sequential|shuffle|loop|loopone)", name)
-	}
 	mode := model.Mode(name)
+	switch name {
+	case "next":
+		mode = player.NextMode(m.b.Mode())
+	case "随机", "随机播放":
+		mode = model.ModeShuffle
+	case "顺序", "顺序播放":
+		mode = model.ModeSequential
+	case "单曲", "单曲循环":
+		mode = model.ModeLoopOne
+	case "循环", "列表循环":
+		mode = model.ModeLoop
+	}
+	if !model.ValidMode(string(mode)) {
+		return "", fmt.Errorf("可选模式：随机、顺序、列表循环、单曲循环")
+	}
 	if err := m.b.SetMode(mode); err != nil {
 		return "", err
 	}
-	st := m.state.Status()
-	st.Mode = mode
-	m.state.SetStatus(st)
-	return "mode: " + player.ModeName(mode), nil
+	m.state.setMode(mode)
+	if m.store != nil {
+		_ = m.store.Set("playback_mode", string(mode))
+	}
+	return "播放模式：" + player.ModeName(mode), nil
 }
 
 func (m *CommandManager) cmdPlaylist() (string, error) {
@@ -444,18 +449,36 @@ func (m *CommandManager) cmdAddToPlaylist(args []string) (string, error) {
 	return "已加入歌单 ✓", nil
 }
 
+func (m *CommandManager) loadLyrics(song model.Song, load *lyricLoad) {
+	load.lines, load.err = m.b.Lyrics(song)
+	close(load.done)
+}
+
 func (m *CommandManager) cmdLyric() (string, error) {
-	st := m.state.Status()
-	if st.Song == nil || st.Song.ID == "" {
+	s := m.state
+	s.mu.Lock()
+	song, load := s.status.Song, s.lyrics
+	if song == nil || load == nil {
+		s.mu.Unlock()
 		return "", fmt.Errorf("no song playing (/play first)")
 	}
-	lines, err := m.b.Lyrics(*st.Song)
-	if err != nil {
-		return "", err
+	// Reuse the automatic request. Explicitly opening the page can retry a failure.
+	select {
+	case <-load.done:
+		if load.err != nil {
+			load = &lyricLoad{done: make(chan struct{})}
+			s.lyrics = load
+			go m.loadLyrics(*song, load)
+		}
+	default:
 	}
-	m.state.SetLyrics(lines)
-	m.state.SetLyricVisible(true)
-	return fmt.Sprintf("lyrics loaded (%d lines)", len(lines)), nil
+	s.lyricVisible = true
+	s.mu.Unlock()
+	<-load.done
+	if load.err != nil {
+		return "", load.err
+	}
+	return fmt.Sprintf("lyrics loaded (%d lines)", len(load.lines)), nil
 }
 
 func (m *CommandManager) cmdStatus() (string, error) {
@@ -512,8 +535,8 @@ func formatPlaylists(pls []model.Playlist) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-const helpText = `netease commands:
-  /login                      打开浏览器登录页登录（推荐，登录态自动保存）
+const helpText = `liltune commands:
+  /login                      在终端显示登录二维码（登录态自动保存）
   /login password [账号 密码]  账号密码登录（不带参数会弹出输入框，密码不回显）
   /login cookie MUSIC_U=...   粘贴浏览器里的 cookie 登录
   /search <keyword>           search songs
@@ -521,8 +544,8 @@ const helpText = `netease commands:
   /play <n>                   play the n-th search result (1-based)
   /pause | /resume | /stop    playback control
   /next | /previous           previous/next track
-  /mode <m>                   sequential | shuffle | loop | loopone
-  /add <n>                    add the n-th result to "我喜欢的音乐"
+  /mode [模式]                 随机 | 顺序 | 列表循环 | 单曲循环（F2 切换）
+  /addto <songID> <playlistID>  add a song to a playlist
   /playlists                  list your playlists (歌单)
   /open <n>                   load the n-th playlist (from /playlists)
   /recent                     list recently played songs

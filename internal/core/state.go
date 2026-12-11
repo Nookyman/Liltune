@@ -4,7 +4,7 @@ package core
 import (
 	"sync"
 
-	"netease/internal/model"
+	"liltune/internal/model"
 )
 
 // StateManager is the single source of truth for the player state, shared by
@@ -14,7 +14,7 @@ type StateManager struct {
 	status       model.Status
 	results      []model.Song
 	playlists    []model.Playlist
-	lyrics       []model.LyricLine
+	lyrics       *lyricLoad
 	lyricVisible bool
 	message      string
 	loginQR      string
@@ -24,12 +24,6 @@ type StateManager struct {
 
 // NewStateManager returns an empty StateManager.
 func NewStateManager() *StateManager { return &StateManager{} }
-
-func (s *StateManager) SetStatus(st model.Status) {
-	s.mu.Lock()
-	s.status = st
-	s.mu.Unlock()
-}
 
 func (s *StateManager) Status() model.Status {
 	s.mu.RLock()
@@ -65,24 +59,32 @@ func (s *StateManager) Playlists() []model.Playlist {
 	return out
 }
 
-func (s *StateManager) SetLyrics(l []model.LyricLine) {
-	s.mu.Lock()
-	s.lyrics = l
-	s.mu.Unlock()
+// A new song gets a new request. Late replies can only update their own
+// request, never the lines for a newer selection.
+type lyricLoad struct {
+	done  chan struct{}
+	lines []model.LyricLine
+	err   error
 }
 
 func (s *StateManager) Lyrics() []model.LyricLine {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]model.LyricLine, len(s.lyrics))
-	copy(out, s.lyrics)
-	return out
+	_, lines, _ := s.Playback()
+	return append([]model.LyricLine{}, lines...)
 }
 
-func (s *StateManager) SetLyricVisible(v bool) {
-	s.mu.Lock()
-	s.lyricVisible = v
-	s.mu.Unlock()
+// Playback snapshots the title, clock and immutable lyrics together.
+func (s *StateManager) Playback() (model.Status, []model.LyricLine, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.lyrics == nil {
+		return s.status, nil, false
+	}
+	select {
+	case <-s.lyrics.done:
+		return s.status, s.lyrics.lines, false
+	default:
+		return s.status, nil, true
+	}
 }
 
 func (s *StateManager) LyricVisible() bool {
@@ -132,4 +134,33 @@ func (s *StateManager) Page() (int, int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.page, s.pages
+}
+
+func (s *StateManager) setPlayback(st model.Status) *lyricLoad {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st.LoggedIn, st.Account = s.status.LoggedIn, s.status.Account
+	previous := s.status.Song
+	s.status = st
+	if st.Song == nil || st.Song.ID == "" {
+		s.lyrics = nil
+		return nil
+	}
+	if previous != nil && previous.ID == st.Song.ID && s.lyrics != nil {
+		return nil
+	}
+	s.lyrics = &lyricLoad{done: make(chan struct{})}
+	return s.lyrics
+}
+
+func (s *StateManager) setLogin(ok bool, account string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status.LoggedIn, s.status.Account = ok, account
+}
+
+func (s *StateManager) setMode(mode model.Mode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status.Mode = mode
 }

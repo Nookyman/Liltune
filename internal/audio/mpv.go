@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -21,10 +23,11 @@ var mpvPosRe = regexp.MustCompile(`([0-9]+\.[0-9]+)\s*/\s*([0-9]+\.[0-9]+)`)
 var mpvTimeRe = regexp.MustCompile(`A:\s*(\d+):(\d+):(\d+)\s*/\s*(\d+):(\d+):(\d+)`)
 
 // mpvPlayer drives a fresh `mpv --no-video` process per track and reads the
-// playback clock from mpv's stderr status lines. This avoids mpv's JSON IPC
-// socket, whose named-pipe transport is unreliable on Windows.
+// playback clock from mpv's stderr status lines. IPC controls pause without
+// freezing the audio backend on Linux and Windows.
 type mpvPlayer struct {
 	bin   string
+	pipe  string
 	extra []string
 
 	mu          sync.Mutex
@@ -65,17 +68,27 @@ func (p *mpvPlayer) Play(src string, hintDuration float64) error {
 		"--no-video",
 		"--term-status-msg=${=time-pos} / ${=duration}",
 		"--cache=yes",
-		"--cache-secs=30",
+		"--cache-secs=60",
+		"--audio-buffer=0.5",
+		"--cache-pause=yes",
+		"--cache-pause-wait=2",
+	}
+	if usingWSLg() {
+		// Match the WSLg RDP sink and give its PulseAudio bridge more scheduling slack.
+		args = append(args, "--ao=pulse,", "--pulse-buffer=250", "--audio-samplerate=44100", "--audio-format=s16", "--audio-channels=stereo")
 	}
 	args = append(args, p.extra...)
+	args, pipe, cleanup := mpvControlArgs(args)
 	args = append(args, src)
 	cmd := exec.Command(p.bin, args...)
 	cmd.Stdout = io.Discard
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		cleanup()
 		return fmt.Errorf("mpv stderr: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
+		cleanup()
 		return fmt.Errorf("start mpv: %w", err)
 	}
 
@@ -83,6 +96,7 @@ func (p *mpvPlayer) Play(src string, hintDuration float64) error {
 	p.gen++
 	gen := p.gen
 	p.cmd = cmd
+	p.pipe = pipe
 	p.started = time.Now()
 	p.pausedAt = time.Time{}
 	p.pausedTotal = 0
@@ -93,7 +107,7 @@ func (p *mpvPlayer) Play(src string, hintDuration float64) error {
 	p.mu.Unlock()
 
 	go p.readStats(stderr, gen)
-	go p.wait(cmd, gen)
+	go func() { defer cleanup(); p.wait(cmd, gen) }()
 	return nil
 }
 
@@ -104,9 +118,10 @@ func (p *mpvPlayer) Pause() error {
 	if p.cmd == nil || p.cmd.Process == nil || !p.pausedAt.IsZero() {
 		return nil
 	}
-	if err := suspendProcess(p.cmd.Process); err != nil {
+	if err := p.setPause(true); err != nil {
 		return err
 	}
+	p.lastPos = p.positionLocked()
 	p.pausedAt = time.Now()
 	return nil
 }
@@ -118,10 +133,11 @@ func (p *mpvPlayer) Resume() error {
 	if p.cmd == nil || p.cmd.Process == nil || p.pausedAt.IsZero() {
 		return nil
 	}
-	if err := resumeProcess(p.cmd.Process); err != nil {
+	if err := p.setPause(false); err != nil {
 		return err
 	}
 	p.pausedTotal += time.Since(p.pausedAt)
+	p.lastPosAt = time.Now()
 	p.pausedAt = time.Time{}
 	return nil
 }
@@ -216,7 +232,7 @@ func (p *mpvPlayer) readStats(r io.Reader, gen int) {
 			}
 			if ok {
 				p.mu.Lock()
-				if p.gen == gen {
+				if p.gen == gen && p.pausedAt.IsZero() {
 					p.lastPos = pos
 					p.lastPosAt = time.Now()
 					if dur > 0 {
@@ -254,4 +270,8 @@ func clockToSeconds(h, m, s string) float64 {
 	mm, _ := strconv.Atoi(m)
 	ss, _ := strconv.Atoi(s)
 	return float64(hh*3600 + mm*60 + ss)
+}
+
+func usingWSLg() bool {
+	return runtime.GOOS == "linux" && (os.Getenv("PULSE_SERVER") == "unix:/mnt/wslg/PulseServer" || os.Getenv("PULSE_SERVER") == "/mnt/wslg/PulseServer")
 }

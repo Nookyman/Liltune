@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"netease/internal/model"
-	"netease/internal/player"
+	"liltune/internal/model"
+	"liltune/internal/player"
 )
 
 // newTestController builds a controller backed by a fake client whose handler
@@ -23,7 +23,7 @@ func TestSearch(t *testing.T) {
 		if q.Get("keywords") != "晴天" || q.Get("type") != "1" {
 			t.Errorf("query = %v", q)
 		}
-		return []byte(`{"result":{"songs":[{"id":186016,"name":"晴天","ar":[{"name":"周杰伦"}],"al":{"name":"叶惠美"},"fee":0}],"songCount":1}}`), nil
+		return []byte(`{"result":{"songs":[{"id":186016,"dt":123400,"name":"晴天","ar":[{"name":"周杰伦"}],"al":{"name":"叶惠美"},"fee":0}],"songCount":1}}`), nil
 	})
 	songs, err := c.Search("晴天")
 	if err != nil {
@@ -31,6 +31,9 @@ func TestSearch(t *testing.T) {
 	}
 	if len(songs) != 1 || songs[0].ID != "186016" || songs[0].Name != "晴天" || songs[0].Artists != "周杰伦" {
 		t.Fatalf("songs = %+v", songs)
+	}
+	if songs[0].Duration != 123.4 {
+		t.Fatal(songs[0].Duration)
 	}
 	if songs[0].VIP {
 		t.Error("fee 0 should not be VIP")

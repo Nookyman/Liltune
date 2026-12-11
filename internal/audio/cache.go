@@ -114,7 +114,7 @@ func (c *Cache) download(ctx context.Context, id, rawURL string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) netease-terminal")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) liltune-terminal")
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download %s: %w", id, err)

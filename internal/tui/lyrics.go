@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	"netease/internal/model"
+	"liltune/internal/model"
 )
 
 // renderLyrics renders a window of lyric lines around the current playback
@@ -78,7 +78,7 @@ func renderLyrics(lines []model.LyricLine, pos float64, maxHeight, offset int) s
 func currentLyricIndex(lines []model.LyricLine, pos float64) int {
 	idx := -1
 	for i, l := range lines {
-		if l.Time <= 0 {
+		if l.Untimed {
 			continue
 		}
 		if l.Time <= pos {

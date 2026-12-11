@@ -11,8 +11,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"netease/internal/core"
-	"netease/internal/model"
+	"liltune/internal/core"
+	"liltune/internal/model"
 )
 
 // Page is a screen in the terminal UI.
@@ -90,7 +90,7 @@ func New(engine *core.Engine) *Model {
 // Init starts the one-second status refresh ticker and the spinner.
 func (m *Model) Init() tea.Cmd {
 	return tea.Batch(
-		tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) }),
+		tea.Tick(200*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) }),
 		m.spinner.Tick,
 	)
 }
@@ -128,7 +128,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tickMsg:
-		return m, tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+		return m, tea.Tick(200*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
 
 	case spinner.TickMsg:
 		var cmd tea.Cmd
@@ -154,6 +154,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.engine.Cmds.CancelQRLogin()
 			}
 			return m, nil
+		}
+		if msg.Type == tea.KeyF2 {
+			return m, func() tea.Msg { _, _ = m.engine.Cmds.Execute("/mode next"); return nil }
 		}
 		return m.handleKey(msg)
 	}

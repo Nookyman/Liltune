@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"netease/internal/core"
+	"liltune/internal/core"
 )
 
 func (s *Server) register(mux *http.ServeMux) {
@@ -86,5 +86,5 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	ok(w, "netease")
+	ok(w, "liltune")
 }

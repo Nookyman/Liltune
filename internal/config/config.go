@@ -21,7 +21,7 @@ type BackendConfig struct {
 	Player     string   `yaml:"player"`      // auto | mpv | ffplay
 	PlayerPath string   `yaml:"player_path"` // override the player binary
 	PlayerArgs []string `yaml:"player_args"` // extra args, e.g. ["--ao=alsa"]
-	CacheDir   string   `yaml:"cache_dir"`   // empty -> <cache dir>/netease/audio
+	CacheDir   string   `yaml:"cache_dir"`   // empty -> <cache dir>/liltune/audio
 	Prefetch   bool     `yaml:"prefetch"`    // download the next track in advance
 }
 
@@ -47,12 +47,12 @@ func Default() *Config {
 
 // Paths returns the per-OS config, data and cache directories.
 //
-//	Linux:   ~/.config/netease, ~/.local/share/netease (legacy) or <config>/data, ~/.cache/netease
-//	macOS:   ~/Library/Application Support/netease[/data], ~/Library/Caches/netease
-//	Windows: %AppData%\netease[\data], %LocalAppData%\netease
+//	Linux:   ~/.config/liltune, ~/.local/share/liltune (legacy) or <config>/data, ~/.cache/liltune
+//	macOS:   ~/Library/Application Support/liltune[/data], ~/Library/Caches/liltune
+//	Windows: %AppData%\liltune[\data], %LocalAppData%\liltune
 func Paths() (configDir, dataDir, cacheDir string) {
-	configDir = filepath.Join(userConfigDir(), "netease")
-	cacheDir = filepath.Join(userCacheDir(), "netease")
+	configDir = filepath.Join(userConfigDir(), "liltune")
+	cacheDir = filepath.Join(userCacheDir(), "liltune")
 	dataDir = filepath.Join(configDir, "data")
 
 	// Keep an existing XDG data directory (login cookie, queue) so upgrades don't
@@ -82,12 +82,12 @@ func userCacheDir() string {
 	return filepath.Join(home(), ".cache")
 }
 
-// legacyDataDir is the pre-multi-platform location (<XDG_DATA_HOME>/netease).
+// legacyDataDir is the pre-multi-platform location (<XDG_DATA_HOME>/liltune).
 func legacyDataDir() string {
 	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
-		return filepath.Join(d, "netease")
+		return filepath.Join(d, "liltune")
 	}
-	return filepath.Join(home(), ".local", "share", "netease")
+	return filepath.Join(home(), ".local", "share", "liltune")
 }
 
 // Load reads the config file at path (or the default OS location when empty).

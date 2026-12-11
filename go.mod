@@ -1,4 +1,4 @@
-module netease
+module liltune
 
 go 1.27.3
 

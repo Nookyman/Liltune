@@ -1,9 +1,9 @@
-# netease configuration
+# liltune configuration
 #
 # Location (create it there, or pass --config <path>):
-#   Linux    ~/.config/netease/config.yaml
-#   macOS    ~/Library/Application Support/netease/config.yaml
-#   Windows  %AppData%\netease\config.yaml
+#   Linux    ~/.config/liltune/config.yaml
+#   macOS    ~/Library/Application Support/liltune/config.yaml
+#   Windows  %AppData%\liltune\config.yaml
 #
 # Everything here has a sane default: the program runs without this file.
 
@@ -17,7 +17,7 @@ backend:
   player: auto
   player_path: ""         # force a player binary, e.g. /usr/bin/mpv
   player_args: []         # extra player args, e.g. ["--ao=alsa"] or ["--volume=80"]
-  cache_dir: ""           # empty -> <cache dir>/netease/audio
+  cache_dir: ""           # empty -> <cache dir>/liltune/audio
   prefetch: true          # download the next track while the current one plays
 
 # Local HTTP API used by the Python SDK (and scripts).

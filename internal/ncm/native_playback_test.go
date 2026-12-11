@@ -8,12 +8,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"netease/internal/audio"
-	"netease/internal/model"
-	"netease/internal/player"
+	"liltune/internal/audio"
+	"liltune/internal/model"
+	"liltune/internal/player"
 )
 
 // toneWAV builds a mono 8 kHz PCM tone so the fake music source can serve real
@@ -60,9 +61,11 @@ func TestNativePlayback(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var resolutions atomic.Int32
 	cli := &fakeClient{handler: func(path string, q url.Values) ([]byte, error) {
 		switch path {
 		case "/song/url/v1":
+			resolutions.Add(1)
 			id := q.Get("id")
 			return []byte(`{"data":[{"id":` + id + `,"url":"` + srv.URL + `/audio/` + id + `.mp3"}]}`), nil
 		case "/song/detail":
@@ -71,7 +74,11 @@ func TestNativePlayback(t *testing.T) {
 		return []byte(`{"code":200}`), nil
 	}}
 
-	pl, err := audio.Resolve(audio.Options{})
+	opts := audio.Options{}
+	if audio.Available()[0] == "mpv" {
+		opts.Args = []string{"--no-config", "--ao=null"}
+	}
+	pl, err := audio.Resolve(opts)
 	if err != nil {
 		t.Fatalf("resolve player: %v", err)
 	}
@@ -86,8 +93,8 @@ func TestNativePlayback(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 
 	songs := []model.Song{
-		{ID: "1", Name: "第一首", Artists: "测试"},
-		{ID: "2", Name: "第二首", Artists: "测试"},
+		{ID: "1", Name: "第一首", Artists: "测试", Duration: 3},
+		{ID: "2", Name: "第二首", Artists: "测试", Duration: 3},
 	}
 	q.SetSongs(songs)
 	q.SetCurrent(1)
@@ -100,6 +107,10 @@ func TestNativePlayback(t *testing.T) {
 
 	// The track must land in the cache as a complete file.
 	path, ok := cache.Lookup("1")
+	for end := time.Now().Add(2 * time.Second); !ok && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+		path, ok = cache.Lookup("1")
+	}
 	if !ok {
 		t.Fatal("track was not cached")
 	}
@@ -143,8 +154,11 @@ func TestNativePlayback(t *testing.T) {
 	}
 
 	// Pause/resume through the controller must reach the player (skipped on
-	// Windows, where suspending a child process is unsupported).
+	// Windows only for the ffplay fallback).
 	if err := c.Pause(); err != nil {
+		if pl.Name() == "mpv" {
+			t.Fatal(err)
+		}
 		t.Logf("Pause not supported here: %v", err)
 	} else {
 		paused, _ := c.Status()
@@ -161,6 +175,9 @@ func TestNativePlayback(t *testing.T) {
 	for {
 		st, _ := c.Status()
 		if st.Song != nil && st.Song.ID == "2" {
+			if got := resolutions.Load(); got != 2 {
+				t.Fatalf("expected one URL lookup per song, got %d", got)
+			}
 			break
 		}
 		if time.Now().After(deadline) {

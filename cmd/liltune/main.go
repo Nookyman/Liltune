@@ -1,4 +1,4 @@
-// Command netease is a terminal player for NetEase Cloud Music.
+// Command liltune is a terminal player for NetEase Cloud Music.
 //
 // It talks to music.163.com directly (search, song URLs, lyrics, login) and
 // plays audio through a native player (mpv/ffplay). No browser and no separate
@@ -17,15 +17,15 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"netease/internal/api"
-	"netease/internal/audio"
-	"netease/internal/config"
-	"netease/internal/core"
-	"netease/internal/direct"
-	"netease/internal/ncm"
-	"netease/internal/player"
-	"netease/internal/store"
-	"netease/internal/tui"
+	"liltune/internal/api"
+	"liltune/internal/audio"
+	"liltune/internal/config"
+	"liltune/internal/core"
+	"liltune/internal/direct"
+	"liltune/internal/ncm"
+	"liltune/internal/player"
+	"liltune/internal/store"
+	"liltune/internal/tui"
 )
 
 // version is stamped at build time: -ldflags "-X main.version=v1.2.3".
@@ -39,7 +39,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println("netease", version)
+		fmt.Println("liltune", version)
 		return
 	}
 
@@ -88,7 +88,7 @@ func main() {
 
 	// Optional persistence (queue, login cookie). Failure is not fatal.
 	var st *store.Store
-	if db, err := store.Open(filepath.Join(dataDir, "netease.db")); err != nil {
+	if db, err := store.Open(filepath.Join(dataDir, "liltune.db")); err != nil {
 		log.Printf("warning: store unavailable: %v", err)
 	} else {
 		st = db
@@ -129,7 +129,7 @@ func main() {
 	// A TUI needs a real terminal; tell the user instead of failing with a
 	// cryptic "could not open a new TTY".
 	if fi, err := os.Stdout.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
-		log.Printf("stdout is not a terminal: run netease in a real terminal, " +
+		log.Printf("stdout is not a terminal: run liltune in a real terminal, " +
 			"or use --api-only for headless use (HTTP API + Python SDK)")
 		return
 	}
@@ -142,18 +142,18 @@ func main() {
 
 func usage() {
 	out := flag.CommandLine.Output()
-	fmt.Fprintf(out, `netease %s — NetEase Cloud Music in your terminal
+	fmt.Fprintf(out, `liltune %s — independent terminal music player
 
 Usage:
-  netease [flags]
+  liltune [flags]
 
 Flags:
 `, version)
 	flag.PrintDefaults()
 	fmt.Fprintf(out, `
 Examples:
-  netease                  # start the terminal UI
-  netease --api-only       # headless HTTP API on %s for scripts/SDKs
-  netease --version
+  liltune                  # start the terminal UI
+  liltune --api-only       # headless HTTP API on %s for scripts/SDKs
+  liltune --version
 `, "127.0.0.1:8899")
 }

@@ -65,7 +65,7 @@ func Available() []string {
 func findProbe() string { return findBinary("ffprobe") }
 
 // findBinary looks a binary up in order: next to the running executable (a
-// vendored/portable player shipped alongside netease), then on PATH, then in the
+// vendored/portable player shipped alongside liltune), then on PATH, then in the
 // usual install locations for this OS (package managers, app bundles, per-user
 // installs).
 func findBinary(name string) string {
@@ -74,7 +74,7 @@ func findBinary(name string) string {
 		names = append(names, name+".exe")
 	}
 
-	// 1) Beside the executable: lets a release ship `netease` and `ffplay` (or
+	// 1) Beside the executable: lets a release ship `liltune` and `ffplay` (or
 	//    `mpv`) in the same folder, so no system install is required.
 	if dir := execDir(); dir != "" {
 		for _, n := range names {

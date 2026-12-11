@@ -7,16 +7,17 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"netease/internal/model"
-	"netease/internal/player"
+	"liltune/internal/model"
+	"liltune/internal/player"
 )
 
-// Palette — NetEase's red/white/black theme: a single red accent, white text
-// (terminal default), black background, and gray for dim/inactive text.
-const (
-	colRed  = "#ec4141"
-	colBlue = "#7dd3fc"
-	colDim  = "#8a8a8a"
+// Silver-blue highlights on dark terminals, deeper blue ink on light ones.
+var (
+	sky   = lipgloss.AdaptiveColor{Dark: "#B4D5F3", Light: "#35658E"}
+	ice   = lipgloss.AdaptiveColor{Dark: "#D5E8F8", Light: "#244C70"}
+	steel = lipgloss.AdaptiveColor{Dark: "#7899B7", Light: "#577692"}
+	muted = lipgloss.AdaptiveColor{Dark: "#94A7BA", Light: "#56697D"}
+	alert = lipgloss.AdaptiveColor{Dark: "#F1ACAB", Light: "#A83C47"}
 )
 
 // chromeRows is how many terminal rows the fixed parts of a list page consume
@@ -24,23 +25,23 @@ const (
 const chromeRows = 12
 
 var (
-	accentStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
-	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
-	hintStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
-	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
-	curLineStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colRed))
-	songStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colRed))
-	playStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
-	pauseStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
-	modeStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed))
-	sepStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
-	okStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(colBlue))
-	warnStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
-	vipStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed))
+	accentStyle  = lipgloss.NewStyle().Foreground(sky).Bold(true)
+	dimStyle     = lipgloss.NewStyle().Foreground(muted)
+	hintStyle    = lipgloss.NewStyle().Foreground(muted)
+	errStyle     = lipgloss.NewStyle().Foreground(alert).Bold(true)
+	curLineStyle = lipgloss.NewStyle().Bold(true).Foreground(sky)
+	songStyle    = lipgloss.NewStyle().Bold(true).Foreground(ice)
+	playStyle    = lipgloss.NewStyle().Foreground(sky).Bold(true)
+	pauseStyle   = lipgloss.NewStyle().Foreground(muted)
+	modeStyle    = lipgloss.NewStyle().Foreground(steel)
+	sepStyle     = lipgloss.NewStyle().Foreground(steel)
+	okStyle      = lipgloss.NewStyle().Foreground(ice)
+	warnStyle    = lipgloss.NewStyle().Foreground(muted)
+	vipStyle     = lipgloss.NewStyle().Foreground(steel)
 	// Input box: only a top and bottom line (no left/right borders).
 	searchBox = lipgloss.NewStyle().
 			Border(lipgloss.Border{Top: "─", Bottom: "─"}).
-			BorderForeground(lipgloss.Color(colRed)).
+			BorderForeground(steel).
 			Padding(0, 1)
 )
 
@@ -76,7 +77,7 @@ func (m *Model) View() string {
 func (m *Model) renderHome(w int) string {
 	var b strings.Builder
 	b.WriteString("\n") // 顶部留一行，不让 logo 顶在窗口最上面
-	nlines := strings.Split(neteaseArt, "\n")
+	nlines := strings.Split(liltuneArt, "\n")
 	maxW := 0
 	for _, l := range nlines {
 		if lw := ansi.StringWidth(l); lw > maxW {
@@ -100,6 +101,7 @@ func (m *Model) renderHome(w int) string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
+	b.WriteString(center(renderMode(m.engine.State.Status()), w) + "\n")
 	b.WriteString(center(hintStyle.Render("↑/↓ 选择 · Enter 确认 · Ctrl+C 退出"), w))
 	return b.String()
 }
@@ -108,17 +110,12 @@ func (m *Model) renderHome(w int) string {
 // Search
 
 func (m *Model) renderSearchPage(h int) string {
-	st := m.engine.State.Status()
+	st, lines, loading := m.engine.State.Playback()
 
 	var b strings.Builder
 	b.WriteString(renderHeader(st))
 	b.WriteString("\n")
-	b.WriteString(renderStatus(st))
-	// 播放时在顶部显示当前歌词一行。
-	if line := currentLyricLine(m.engine.State.Lyrics(), st.Position); line != "" && st.Playing {
-		b.WriteString("\n")
-		b.WriteString(curLineStyle.Render("♪ " + line))
-	}
+	b.WriteString(renderNowPlaying(st, lines, loading))
 	b.WriteString("\n\n")
 
 	contentRows := h - chromeRows
@@ -161,7 +158,7 @@ func (m *Model) renderSearchPage(h int) string {
 
 func (m *Model) renderPlaylistPage(h int) string {
 	var b strings.Builder
-	b.WriteString(accentStyle.Render("♪ 歌单"))
+	b.WriteString(accentStyle.Render("♪ 歌单") + "  " + renderMode(m.engine.State.Status()))
 	b.WriteString("\n\n")
 
 	if m.loading {
@@ -207,12 +204,12 @@ func (m *Model) renderAddToPlaylistPage(h int) string {
 }
 
 func (m *Model) renderPlaylistSongsPage(h int) string {
-	st := m.engine.State.Status()
+	st, lines, loading := m.engine.State.Playback()
 
 	var b strings.Builder
 	b.WriteString(renderHeader(st))
 	b.WriteString("\n")
-	b.WriteString(renderStatus(st))
+	b.WriteString(renderNowPlaying(st, lines, loading))
 	b.WriteString("\n\n")
 
 	contentRows := h - chromeRows
@@ -240,10 +237,10 @@ func (m *Model) renderPlaylistSongsPage(h int) string {
 // Lyric
 
 func (m *Model) renderLyricPage(h int) string {
-	st := m.engine.State.Status()
+	st, lines, loading := m.engine.State.Playback()
 
 	var b strings.Builder
-	b.WriteString(accentStyle.Render("♪ 歌词"))
+	b.WriteString(accentStyle.Render("♪ 歌词") + "  " + renderMode(st))
 	b.WriteString("  ")
 	b.WriteString(songStyle.Render(func() string {
 		if st.Song != nil {
@@ -254,7 +251,11 @@ func (m *Model) renderLyricPage(h int) string {
 	b.WriteString("\n")
 	b.WriteString(renderStatus(st))
 	b.WriteString("\n\n")
-	b.WriteString(renderLyrics(m.engine.State.Lyrics(), st.Position, h-6, m.lyricScroll))
+	if loading {
+		b.WriteString(dimStyle.Render("正在加载歌词…"))
+	} else {
+		b.WriteString(renderLyrics(lines, st.Position, h-6, m.lyricScroll))
+	}
 	b.WriteString("\n\n")
 	b.WriteString(hintStyle.Render("↑/↓ 滚动 · Esc/Tab 返回"))
 	return b.String()
@@ -263,8 +264,12 @@ func (m *Model) renderLyricPage(h int) string {
 // ---------------------------------------------------------------------------
 // Shared render helpers
 
+func renderMode(st model.Status) string {
+	return modeStyle.Render("F2 · " + player.ModeName(st.Mode))
+}
+
 func renderHeader(st model.Status) string {
-	return accentStyle.Render("♪ netease") + "  " + loginStatus(st)
+	return accentStyle.Render("♪ liltune") + "  " + renderMode(st) + "  " + loginStatus(st)
 }
 
 func loginStatus(st model.Status) string {
@@ -375,13 +380,28 @@ func renderPlaylistItems(pls []model.Playlist, cursor, maxHeight int) string {
 	return b.String()
 }
 
-// currentLyricLine returns the lyric line active at pos ("" when none).
-func currentLyricLine(lines []model.LyricLine, pos float64) string {
-	idx := currentLyricIndex(lines, pos)
-	if idx >= 0 && idx < len(lines) {
-		return lines[idx].Text
+// Keep one row below the title, including while paused or during an intro.
+func renderNowPlaying(st model.Status, lines []model.LyricLine, loading bool) string {
+	status := renderStatus(st)
+	if st.Song == nil {
+		return status
 	}
-	return ""
+	line := dimStyle.Render("♪")
+	switch {
+	case loading:
+		line = dimStyle.Render("♪ 正在加载歌词…")
+	case len(lines) == 0:
+		line = dimStyle.Render("♪ 暂无歌词")
+	default:
+		idx := currentLyricIndex(lines, st.Position)
+		if idx < 0 && lines[0].Untimed {
+			idx = 0
+		}
+		if idx >= 0 && lines[idx].Text != "" {
+			line = curLineStyle.Render("♪ " + lines[idx].Text)
+		}
+	}
+	return status + "\n    " + line
 }
 
 // center pads s so it is horizontally centered in w columns.
@@ -411,13 +431,9 @@ func renderStatus(st model.Status) string {
 	bar := progressBar(st.Position, st.Duration, 20)
 	if bar == "" {
 		bar = dimStyle.Render("--:--/--:--")
-	} else {
-		bar = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Render(bar)
 	}
 	timeStr := dimStyle.Render(formatDur(st.Position) + "/" + formatDur(st.Duration))
-	mode := modeStyle.Render(player.ModeName(st.Mode))
-	return fmt.Sprintf("%s %s %s %s %s %s %s %s",
-		state, sep, song, sep, bar, timeStr, sep, mode)
+	return fmt.Sprintf("%s %s %s %s %s %s", state, sep, song, sep, bar, timeStr)
 }
 
 func progressBar(pos, dur float64, width int) string {
@@ -431,7 +447,7 @@ func progressBar(pos, dur float64, width int) string {
 	if filled > width {
 		filled = width
 	}
-	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+	return playStyle.Render(strings.Repeat("━", filled)) + sepStyle.Render(strings.Repeat("─", width-filled))
 }
 
 func formatDur(sec float64) string {

@@ -36,7 +36,7 @@ func ParseLRC(text string) []LyricLine {
 			t := float64(min*60+sec) + float64(fracMs)/1000.0
 			lines = append(lines, LyricLine{Time: t, Text: m[4]})
 		} else {
-			lines = append(lines, LyricLine{Time: 0, Text: raw})
+			lines = append(lines, LyricLine{Untimed: true, Text: raw})
 		}
 	}
 	return lines
@@ -52,7 +52,7 @@ func MergeTranslation(lines []LyricLine, tlyric string) []LyricLine {
 	}
 	byTime := make(map[float64]string, len(trans))
 	for _, t := range trans {
-		if t.Time > 0 && t.Text != "" {
+		if !t.Untimed && t.Text != "" {
 			byTime[t.Time] = t.Text
 		}
 	}
@@ -62,7 +62,7 @@ func MergeTranslation(lines []LyricLine, tlyric string) []LyricLine {
 	out := make([]LyricLine, len(lines))
 	copy(out, lines)
 	for i := range out {
-		if out[i].Time > 0 {
+		if !out[i].Untimed {
 			if tr, ok := byTime[out[i].Time]; ok && tr != out[i].Text {
 				out[i].Translation = tr
 			}

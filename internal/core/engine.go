@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 
-	"netease/internal/config"
-	"netease/internal/model"
-	"netease/internal/ncm"
-	"netease/internal/player"
-	"netease/internal/store"
+	"liltune/internal/config"
+	"liltune/internal/model"
+	"liltune/internal/ncm"
+	"liltune/internal/player"
+	"liltune/internal/store"
 )
 
 // Engine is the composition root shared by the terminal UI and the HTTP API. It
@@ -27,6 +27,7 @@ type Engine struct {
 // NewEngine assembles an Engine from a ready music controller and play queue.
 func NewEngine(cfg *config.Config, ctrl *ncm.Controller, queue *player.Queue) *Engine {
 	state := NewStateManager()
+	state.setMode(ctrl.Mode())
 	cmds := NewCommandManager(ctrl, state, queue)
 	return &Engine{
 		Cfg:   cfg,
@@ -41,6 +42,12 @@ func NewEngine(cfg *config.Config, ctrl *ncm.Controller, queue *player.Queue) *E
 func (e *Engine) SetStore(st *store.Store) {
 	e.Store = st
 	e.Cmds.SetStore(st)
+	if st != nil {
+		if v, ok, err := st.Get("playback_mode"); err == nil && ok && model.ValidMode(v) {
+			_ = e.Ctrl.SetMode(model.Mode(v))
+			e.State.setMode(model.Mode(v))
+		}
+	}
 }
 
 // RestoreQueue reloads the persisted queue into shared state, if any.

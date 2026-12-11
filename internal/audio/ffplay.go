@@ -59,7 +59,7 @@ func (p *ffplayPlayer) Play(src string, hintDuration float64) error {
 	p.stopLocked()
 
 	dur := hintDuration
-	if p.probe != "" && isLocalPath(src) {
+	if dur <= 0 && p.probe != "" && isLocalPath(src) {
 		if d, err := probeDuration(p.probe, src); err == nil && d > 0 {
 			dur = d
 		}
@@ -71,6 +71,9 @@ func (p *ffplayPlayer) Play(src string, hintDuration float64) error {
 		"-hide_banner",
 		"-loglevel", "error",
 		"-stats", // keep the clock lines we parse for the position
+	}
+	if usingWSLg() {
+		args = append(args, "-af", "aresample=44100:osf=s16:ochl=stereo")
 	}
 	args = append(args, p.extra...)
 	cmd := exec.Command(p.bin, append(args, src)...)
@@ -110,6 +113,7 @@ func (p *ffplayPlayer) Pause() error {
 	if err := suspendProcess(p.cmd.Process); err != nil {
 		return err
 	}
+	p.lastPos = p.positionLocked()
 	p.pausedAt = time.Now()
 	return nil
 }
@@ -125,6 +129,7 @@ func (p *ffplayPlayer) Resume() error {
 		return err
 	}
 	p.pausedTotal += time.Since(p.pausedAt)
+	p.lastPosAt = time.Now()
 	p.pausedAt = time.Time{}
 	return nil
 }

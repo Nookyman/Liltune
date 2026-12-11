@@ -1,4 +1,4 @@
-"""MusicClient talks to the netease Go core over its local HTTP API.
+"""MusicClient talks to the liltune Go core over its local HTTP API.
 
 The SDK is deliberately dependency-free (urllib only). It never spawns a
 browser or a player itself — all state and actions flow through the Go core, so
@@ -16,7 +16,7 @@ DEFAULT_ADDRESS = "127.0.0.1:8899"
 
 
 class MusicClient:
-    """Client for the netease core HTTP API."""
+    """Client for the liltune core HTTP API."""
 
     def __init__(self, address=DEFAULT_ADDRESS, timeout=60):
         self.base = "http://" + address.rstrip("/")
@@ -50,7 +50,7 @@ class MusicClient:
             raise MusicError(body.get("error", raw)) from exc
         except urllib.error.URLError as exc:
             raise MusicError(
-                "cannot reach netease core at %s: %s" % (self.base, exc.reason)
+                "cannot reach liltune core at %s: %s" % (self.base, exc.reason)
             ) from exc
 
         if not body.get("ok", True):

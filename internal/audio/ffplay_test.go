@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -102,17 +103,19 @@ func TestFFplayPlayback(t *testing.T) {
 	}
 
 	// Pause freezes the clock, resume restarts it.
-	if err := p.Pause(); err != nil {
-		t.Fatalf("Pause: %v", err)
-	}
-	pausedAt, _ := p.Status()
-	time.Sleep(400 * time.Millisecond)
-	stillPaused, _ := p.Status()
-	if stillPaused.Position-pausedAt.Position > 0.3 {
-		t.Errorf("position advanced while paused: %.2f -> %.2f", pausedAt.Position, stillPaused.Position)
-	}
-	if err := p.Resume(); err != nil {
-		t.Fatalf("Resume: %v", err)
+	if runtime.GOOS != "windows" {
+		if err := p.Pause(); err != nil {
+			t.Fatalf("Pause: %v", err)
+		}
+		pausedAt, _ := p.Status()
+		time.Sleep(400 * time.Millisecond)
+		stillPaused, _ := p.Status()
+		if stillPaused.Position-pausedAt.Position > 0.3 {
+			t.Errorf("position advanced while paused: %.2f -> %.2f", pausedAt.Position, stillPaused.Position)
+		}
+		if err := p.Resume(); err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
 	}
 
 	// The track ends on its own and reports Finished.

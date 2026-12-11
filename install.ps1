@@ -1,4 +1,4 @@
-# netease 一键安装脚本（Windows）
+﻿# liltune 一键安装脚本（Windows）
 #
 # 自动检测 winget / choco / scoop，安装 mpv。用法：
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -6,8 +6,8 @@
 
 $ErrorActionPreference = "Stop"
 
-function Say($m) { Write-Host "[netease] $m" -ForegroundColor Cyan }
-function Err($m) { Write-Host "[netease] $m" -ForegroundColor Red }
+function Say($m) { Write-Host "[liltune] $m" -ForegroundColor Cyan }
+function Err($m) { Write-Host "[liltune] $m" -ForegroundColor Red }
 
 Say "检测到系统: Windows"
 
@@ -43,4 +43,4 @@ if ($mpv -or $ffplay) {
     exit 1
 }
 
-Say "完成。运行 netease.exe 后输入 /login 扫码登录即可。"
+Say "完成。运行 liltune.exe 后输入 /login 扫码登录即可。"

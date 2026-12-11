@@ -17,23 +17,28 @@ func NewTaskManager(cmds *CommandManager) *TaskManager {
 	return &TaskManager{cmds: cmds}
 }
 
-// Run polls until ctx is cancelled. Status is polled every 500ms so the
-// terminal feels responsive; the login cookie every 20 ticks (~10s).
+// Keep slow HTTP login checks off the playback polling loop.
 func (t *TaskManager) Run(ctx context.Context) {
-	ticker := time.NewTicker(500 * time.Millisecond)
+	go func() {
+		login := time.NewTicker(10 * time.Second)
+		defer login.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-login.C:
+				t.cmds.RefreshLogin()
+			}
+		}
+	}()
+	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
-
-	tick := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			tick++
 			t.cmds.RefreshStatus()
-			if tick%20 == 0 {
-				t.cmds.RefreshLogin()
-			}
 		}
 	}
 }

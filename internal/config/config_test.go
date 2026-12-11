@@ -16,11 +16,11 @@ func TestPathsArePlatformNative(t *testing.T) {
 			t.Errorf("path %q is not absolute", d)
 		}
 	}
-	if filepath.Base(cfgDir) != "netease" {
+	if filepath.Base(cfgDir) != "liltune" {
 		t.Errorf("config dir = %q", cfgDir)
 	}
 	if root, err := os.UserConfigDir(); err == nil && runtime.GOOS != "windows" {
-		if want := filepath.Join(root, "netease"); cfgDir != want {
+		if want := filepath.Join(root, "liltune"); cfgDir != want {
 			t.Errorf("config dir = %q, want %q", cfgDir, want)
 		}
 	}
