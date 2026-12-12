@@ -2,6 +2,8 @@
 
 Liltune 是一个用 Go 编写的非官方终端音乐播放器。它直接访问网易云音乐服务，用本机的 mpv 或 ffplay 播放音频。你可以在终端里扫码登录、搜索歌曲、浏览歌单和查看同步歌词，也可以通过本地 HTTP API 控制播放。
 
+![Liltune 终端播放器效果演示](./liltune.gif)
+
 本项目的交互和播放设计参考了 [darknessomi/musicbox](https://github.com/darknessomi/musicbox.git)。感谢原作者和贡献者。Liltune 与网易及 MusicBox 项目没有官方隶属关系。
 
 ## 安装与启动
@@ -53,7 +55,7 @@ Linux Mint 用户可以在文件管理器中解压，在解压目录右键选择
 
 ### 播放模式
 
-默认列表循环。按 F2 按下表顺序切换，播放器会在本地数据库中记住选择。若终端占用 F2，可以在搜歌框输入 `/mode next`，或直接指定模式。
+默认使用列表循环。按 F2 可按下表顺序切换，重启后会恢复上次选择的模式。若终端占用 F2，可以在搜歌框输入 `/mode next`，或直接指定模式。
 
 | 模式 | 命令 | 播放行为 |
 | --- | --- | --- |
@@ -75,6 +77,8 @@ Linux Mint 用户可以在文件管理器中解压，在解压目录右键选择
 Linux 遵循 XDG 目录设置。如果已有 `~/.local/share/liltune/`，程序会优先使用它保存数据。
 
 从旧版 `netease` 升级时，程序不会自动移动旧文件。退出旧版，复制需要的配置，重新扫码即可。若要保留队列，将旧数据目录中的 `netease.db` 复制为新数据目录中的 `liltune.db`，避免覆盖已有数据库。旧版 Linux 数据也可能在 `~/.local/share/netease/`。请勿提交登录文件 `ncm_cookie`、数据库或音频缓存。
+
+新版将队列和播放模式分别保存在数据目录的 `queue.json` 和 `playback_mode` 中。如果目录里已有旧版 `liltune.db`，启动时会尝试通过系统中的 `sqlite3` 或 Python 3 导入尚未保存的设置。
 
 ### WSLg 下有电流声或爆音
 
