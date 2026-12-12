@@ -69,7 +69,7 @@ func TestSongURL(t *testing.T) {
 		}
 		return []byte(`{"data":[{"url":"https://example.com/song.mp3"}]}`), nil
 	})
-	u, err := c.songURL("186016")
+	u, err := c.songURL(model.Song{ID: "186016"})
 	if err != nil {
 		t.Fatalf("songURL: %v", err)
 	}
@@ -88,5 +88,43 @@ func TestIsLoggedInWithoutCookie(t *testing.T) {
 	}
 	if ok {
 		t.Fatal("expected not logged in without a cookie")
+	}
+}
+
+func TestTrialQualityFallback(t *testing.T) {
+	const preview = `{"data":[{"url":"clip","freeTrialInfo":{"start":0,"end":60},"time":180000}]}`
+	const short = `{"data":[{"url":"short","time":60000}]}`
+	const full = `{"data":[{"url":"full","freeTrialInfo":null,"time":180000}]}`
+	for _, tc := range []struct {
+		name      string
+		responses []string
+		want      string
+	}{
+		{"full preferred", []string{full}, "full"},
+		{"standard full", []string{preview, full}, "full"},
+		{"client full", []string{preview, short, full}, "full"},
+		{"only clips", []string{preview, short, preview, short}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			c := newTestController(func(path string, q url.Values) ([]byte, error) {
+				if calls >= len(tc.responses) {
+					t.Fatal("unexpected extra request")
+				}
+				paths := []string{"/song/url/v1", "/song/url/v1", "/song/url/client", "/song/url"}
+				levels := []string{"lossless", "standard", "standard", ""}
+				if path != paths[calls] || q.Get("level") != levels[calls] {
+					t.Fatal(path, q)
+				}
+				response := tc.responses[calls]
+				calls++
+				return []byte(response), nil
+			})
+			c.level = "lossless"
+			result, err := c.songURL(model.Song{ID: "1", VIP: true, Duration: 180})
+			if result != tc.want || (err != nil) != (tc.want == "") || calls != len(tc.responses) {
+				t.Fatal(result, err, calls)
+			}
+		})
 	}
 }

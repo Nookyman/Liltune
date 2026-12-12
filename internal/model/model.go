@@ -39,13 +39,14 @@ func ValidMode(m string) bool {
 
 // Status is the current player status, populated from real web feedback.
 type Status struct {
-	Playing  bool    `json:"playing"`
-	Song     *Song   `json:"song"`
-	Position float64 `json:"position"` // seconds
-	Duration float64 `json:"duration"` // seconds
-	LoggedIn bool    `json:"logged_in"`
-	Account  string  `json:"account,omitempty"` // display name of the logged-in user
-	Mode     Mode    `json:"mode"`
+	PlaybackError string  `json:"playback_error,omitempty"`
+	Playing       bool    `json:"playing"`
+	Song          *Song   `json:"song"`
+	Position      float64 `json:"position"` // seconds
+	Duration      float64 `json:"duration"` // seconds
+	LoggedIn      bool    `json:"logged_in"`
+	Account       string  `json:"account,omitempty"` // display name of the logged-in user
+	Mode          Mode    `json:"mode"`
 }
 
 // LyricLine is a single timestamped lyric line.

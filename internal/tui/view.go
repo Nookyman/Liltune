@@ -11,13 +11,10 @@ import (
 	"liltune/internal/player"
 )
 
-// Silver-blue highlights on dark terminals, deeper blue ink on light ones.
-var (
-	sky   = lipgloss.AdaptiveColor{Dark: "#B4D5F3", Light: "#35658E"}
-	ice   = lipgloss.AdaptiveColor{Dark: "#D5E8F8", Light: "#244C70"}
-	steel = lipgloss.AdaptiveColor{Dark: "#7899B7", Light: "#577692"}
-	muted = lipgloss.AdaptiveColor{Dark: "#94A7BA", Light: "#56697D"}
-	alert = lipgloss.AdaptiveColor{Dark: "#F1ACAB", Light: "#A83C47"}
+const (
+	colRed  = "#ec4141"
+	colBlue = "#7dd3fc"
+	colDim  = "#8a8a8a"
 )
 
 // chromeRows is how many terminal rows the fixed parts of a list page consume
@@ -25,23 +22,23 @@ var (
 const chromeRows = 12
 
 var (
-	accentStyle  = lipgloss.NewStyle().Foreground(sky).Bold(true)
-	dimStyle     = lipgloss.NewStyle().Foreground(muted)
-	hintStyle    = lipgloss.NewStyle().Foreground(muted)
-	errStyle     = lipgloss.NewStyle().Foreground(alert).Bold(true)
-	curLineStyle = lipgloss.NewStyle().Bold(true).Foreground(sky)
-	songStyle    = lipgloss.NewStyle().Bold(true).Foreground(ice)
-	playStyle    = lipgloss.NewStyle().Foreground(sky).Bold(true)
-	pauseStyle   = lipgloss.NewStyle().Foreground(muted)
-	modeStyle    = lipgloss.NewStyle().Foreground(steel)
-	sepStyle     = lipgloss.NewStyle().Foreground(steel)
-	okStyle      = lipgloss.NewStyle().Foreground(ice)
-	warnStyle    = lipgloss.NewStyle().Foreground(muted)
-	vipStyle     = lipgloss.NewStyle().Foreground(steel)
+	accentStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
+	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
+	hintStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
+	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
+	curLineStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colRed))
+	songStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(colRed))
+	playStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed)).Bold(true)
+	pauseStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
+	modeStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed))
+	sepStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
+	okStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(colBlue))
+	warnStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color(colDim))
+	vipStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color(colRed))
 	// Input box: only a top and bottom line (no left/right borders).
 	searchBox = lipgloss.NewStyle().
 			Border(lipgloss.Border{Top: "─", Bottom: "─"}).
-			BorderForeground(steel).
+			BorderForeground(lipgloss.Color(colRed)).
 			Padding(0, 1)
 )
 
@@ -421,6 +418,9 @@ func isError(msg string) bool {
 func renderStatus(st model.Status) string {
 	if st.Song == nil {
 		return dimStyle.Render("未在播放")
+	}
+	if st.PlaybackError != "" {
+		return songStyle.Render(st.Song.Name) + "  " + errStyle.Render(st.PlaybackError)
 	}
 	state := pauseStyle.Render("⏸")
 	if st.Playing {

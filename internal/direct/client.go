@@ -112,6 +112,10 @@ func (c *Client) Get(path string, q url.Values) ([]byte, error) {
 		return c.search(q)
 	case "/song/detail":
 		return c.songDetail(q)
+	case "/song/url/client":
+		return c.clientSongURL(q)
+	case "/song/url":
+		return c.weapiPost("/weapi/song/enhance/player/url", map[string]any{"ids": "[" + q.Get("id") + "]", "br": 128000})
 	case "/song/url/v1":
 		return c.songURL(q)
 	case "/lyric":

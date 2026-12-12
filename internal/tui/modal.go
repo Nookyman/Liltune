@@ -13,7 +13,7 @@ import (
 
 var modalStyle = lipgloss.NewStyle().
 	Border(lipgloss.RoundedBorder()).
-	BorderForeground(sky).
+	BorderForeground(lipgloss.Color(colRed)).
 	Padding(0, 1)
 
 // renderLoginModal draws the QR login as a bordered popup that always fits the

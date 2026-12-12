@@ -56,6 +56,9 @@ func TestNativePlayback(t *testing.T) {
 	wav := toneWAV(3)
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/trial" {
+			t.Error("trial clip reached audio transport")
+		}
 		w.Header().Set("Content-Type", "audio/wav")
 		_, _ = w.Write(wav)
 	}))
@@ -67,6 +70,9 @@ func TestNativePlayback(t *testing.T) {
 		case "/song/url/v1":
 			resolutions.Add(1)
 			id := q.Get("id")
+			if id == "1" && q.Get("level") == "lossless" {
+				return []byte(`{"data":[{"url":"` + srv.URL + `/trial","freeTrialInfo":{"start":0,"end":1}}]}`), nil
+			}
 			return []byte(`{"data":[{"id":` + id + `,"url":"` + srv.URL + `/audio/` + id + `.mp3"}]}`), nil
 		case "/song/detail":
 			return []byte(`{"songs":[{"dt":3000}]}`), nil
@@ -88,8 +94,9 @@ func TestNativePlayback(t *testing.T) {
 	}
 
 	q := player.NewQueue()
-	c := NewController("standard", "", false, q, cli)
+	c := NewController("lossless", "", false, q, cli)
 	c.ConfigureAudio(pl, cache, true)
+	_ = c.SetMode(model.ModeSequential)
 	t.Cleanup(func() { _ = c.Close() })
 
 	songs := []model.Song{
@@ -106,10 +113,10 @@ func TestNativePlayback(t *testing.T) {
 	t.Logf("play command took %v", time.Since(start))
 
 	// The track must land in the cache as a complete file.
-	path, ok := cache.Lookup("1")
+	path, ok := cache.Lookup(c.trackKey("1"))
 	for end := time.Now().Add(2 * time.Second); !ok && time.Now().Before(end); {
 		time.Sleep(10 * time.Millisecond)
-		path, ok = cache.Lookup("1")
+		path, ok = cache.Lookup(c.trackKey("1"))
 	}
 	if !ok {
 		t.Fatal("track was not cached")
@@ -117,7 +124,7 @@ func TestNativePlayback(t *testing.T) {
 	if st, err := os.Stat(path); err != nil || st.Size() != int64(len(wav)) {
 		t.Fatalf("cached file: %v size=%d want %d", err, st.Size(), len(wav))
 	}
-	if filepath.Base(path) != "1.mp3" {
+	if filepath.Base(path) != c.trackKey("1")+".mp3" {
 		t.Errorf("cache file name = %q", filepath.Base(path))
 	}
 
@@ -175,8 +182,8 @@ func TestNativePlayback(t *testing.T) {
 	for {
 		st, _ := c.Status()
 		if st.Song != nil && st.Song.ID == "2" {
-			if got := resolutions.Load(); got != 2 {
-				t.Fatalf("expected one URL lookup per song, got %d", got)
+			if got := resolutions.Load(); got != 3 {
+				t.Fatalf("expected one quality fallback and one lookup for the prefetched song, got %d", got)
 			}
 			break
 		}

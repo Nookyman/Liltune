@@ -2,6 +2,7 @@ package ncm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -260,13 +261,14 @@ func (c *Controller) Play(song model.Song) error {
 	c.mu.Lock()
 	cache := c.cache
 	c.mu.Unlock()
+	key := c.trackKey(song.ID)
 	var src string
 	if cache != nil {
-		src, _ = cache.Lookup(song.ID)
+		src, _ = cache.Lookup(key)
 	}
 	cached := src != ""
 	if !cached {
-		u, err := c.songURL(song.ID)
+		u, err := c.songURL(song)
 		if err != nil {
 			return err
 		}
@@ -289,7 +291,7 @@ func (c *Controller) Play(song model.Song) error {
 	enabled := cache != nil && cache.Dir() != ""
 	if enabled && !cached {
 		// Fall back to direct streaming when loopback sockets are unavailable.
-		if stream, done, err := cache.Stream(ctx, song.ID, src); err == nil {
+		if stream, done, err := cache.Stream(ctx, key, src); err == nil {
 			src, ready = stream, done
 		}
 	}
@@ -305,7 +307,7 @@ func (c *Controller) Play(song model.Song) error {
 	c.autoDoneID = ""
 	c.audioDur = dur
 	if enabled && c.prefetch && (cached || ready != nil) {
-		if next := c.nextCacheID(song.ID); next != "" && next != song.ID {
+		if next := c.nextCacheSong(song.ID); next.ID != "" && next.ID != song.ID {
 			go c.prefetchTrack(ctx, cache, next, ready)
 		}
 	}
@@ -314,9 +316,9 @@ func (c *Controller) Play(song model.Song) error {
 
 // Snapshot the selection before starting background work. The command layer
 // may still be committing the selected index when Play returns.
-func (c *Controller) nextCacheID(id string) string {
+func (c *Controller) nextCacheSong(id string) model.Song {
 	if c.mode == model.ModeShuffle || c.mode == model.ModeLoopOne {
-		return ""
+		return model.Song{}
 	}
 	songs := c.queue.List()
 	for i, s := range songs {
@@ -324,18 +326,18 @@ func (c *Controller) nextCacheID(id string) string {
 			continue
 		}
 		if i+1 < len(songs) {
-			return songs[i+1].ID
+			return songs[i+1]
 		}
 		if c.mode == model.ModeLoop && len(songs) > 1 {
-			return songs[0].ID
+			return songs[0]
 		}
 		break
 	}
-	return ""
+	return model.Song{}
 }
 
 // Do not compete with the current stream for network bandwidth.
-func (c *Controller) prefetchTrack(ctx context.Context, cache *audio.Cache, next string, ready <-chan struct{}) {
+func (c *Controller) prefetchTrack(ctx context.Context, cache *audio.Cache, next model.Song, ready <-chan struct{}) {
 	if ready != nil {
 		select {
 		case <-ctx.Done():
@@ -343,63 +345,76 @@ func (c *Controller) prefetchTrack(ctx context.Context, cache *audio.Cache, next
 		case <-ready:
 		}
 	}
-	if _, ok := cache.Lookup(next); ok || ctx.Err() != nil {
+	key := c.trackKey(next.ID)
+	if _, ok := cache.Lookup(key); ok || ctx.Err() != nil {
 		return
 	}
 	if u, err := c.songURL(next); err == nil && u != "" && ctx.Err() == nil {
 		timeout, cancel := context.WithTimeout(ctx, fetchTimeout)
 		defer cancel()
-		_, _ = cache.Get(timeout, next, u)
+		_, _ = cache.Get(timeout, key, u)
 	}
 }
 
-// songURL resolves a playable URL, falling back to the unblock (解灰) source
-// and finally to the public 128k outer URL (the same trick musicbox uses), so a
-// track that weapi cannot resolve still plays.
-func (c *Controller) songURL(id string) (string, error) {
-	u, err := c.songURLWith(id, false)
-	if err == nil && u != "" {
-		return u, nil
+// Old caches keyed only by ID may contain trial clips.
+func (c *Controller) trackKey(id string) string {
+	account := sha256.Sum256([]byte(c.cli.Cookie()))
+	return fmt.Sprintf("full-v1-%x-%s-%s", account[:12], c.level, id)
+}
+
+func (c *Controller) songURL(song model.Song) (string, error) {
+	type source struct{ path, level string }
+	sources := []source{{"/song/url/v1", c.level}}
+	if c.level != "standard" {
+		sources = append(sources, source{"/song/url/v1", "standard"})
 	}
-	if err != nil {
-		// fall through to the unblock attempt below
-	}
-	if u2, err2 := c.songURLWith(id, true); err2 == nil && u2 != "" {
-		return u2, nil
-	} else if err2 != nil {
-		if err != nil {
-			return "", err
+	sources = append(sources, source{"/song/url/client", "standard"}, source{"/song/url", ""})
+	var lastErr error
+	for _, src := range sources {
+		path := src.path
+		q := url.Values{"id": {song.ID}}
+		if src.level != "" {
+			q.Set("level", src.level)
+		} else {
+			q.Set("br", "128000")
 		}
-		return "", err2
+		body, err := c.cli.Get(path, q)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var resp struct {
+			Data []struct {
+				URL   string    `json:"url"`
+				Trial *struct{} `json:"freeTrialInfo"`
+				Time  int64     `json:"time"`
+				Code  int       `json:"code"`
+			} `json:"data"`
+		}
+		if err = json.Unmarshal(body, &resp); err != nil {
+			lastErr = err
+			continue
+		}
+		for _, entry := range resp.Data {
+			if entry.URL == "" || entry.Trial != nil || (entry.Code != 0 && entry.Code != 200) {
+				continue
+			}
+			seconds := float64(entry.Time) / 1000
+			if clearlyShort(seconds, song.Duration) {
+				continue
+			}
+			return entry.URL, nil
+		}
 	}
-	// 兜底：公开 128k URL，无需登录也能播（musicbox 同款）。
-	return fmt.Sprintf("http://music.163.com/song/media/outer/url?id=%s.mp3", id), nil
+	if lastErr != nil {
+		return "", fmt.Errorf("无法确认全曲播放地址：%w", lastErr)
+	}
+	return "", fmt.Errorf("当前账号未取得《%s》的完整音源（仅试听或不可用），请确认登录账号与客户端一致", song.Name)
 }
 
-func (c *Controller) songURLWith(id string, unblock bool) (string, error) {
-	q := url.Values{
-		"id":    {id},
-		"level": {c.level},
-	}
-	if unblock {
-		q.Set("unblock", "true")
-	}
-	body, err := c.cli.Get("/song/url/v1", q)
-	if err != nil {
-		return "", err
-	}
-	var resp struct {
-		Data []struct {
-			URL *string `json:"url"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return "", err
-	}
-	if len(resp.Data) > 0 && resp.Data[0].URL != nil && *resp.Data[0].URL != "" {
-		return *resp.Data[0].URL, nil
-	}
-	return "", nil
+// Ignore rounding and small encoder padding differences.
+func clearlyShort(actual, expected float64) bool {
+	return actual > 0 && expected-actual > 3 && actual < expected*0.95
 }
 
 // Pause pauses playback.
@@ -503,6 +518,10 @@ func (c *Controller) Status() (model.Status, error) {
 	st, err := c.audio.Status()
 	if err != nil {
 		return model.Status{}, err
+	}
+	if st.Finished && c.currentSong != nil && clearlyShort(st.Duration, c.audioDur) {
+		return model.Status{Song: c.currentSong, Mode: c.mode, Position: st.Duration, Duration: c.audioDur,
+			PlaybackError: "音源提前结束，已停止自动切歌"}, nil
 	}
 	if st.Finished && c.currentSong != nil && c.autoDoneID != c.currentSong.ID {
 		c.autoDoneID = c.currentSong.ID
