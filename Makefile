@@ -31,7 +31,7 @@ release:
 		os=$${target%-*}; arch=$${target#*-}; dir="$$stage/$$target"; mkdir "$$dir"; \
 		case "$$os" in windows) exe=liltune.exe; installer=install.ps1;; *) exe=liltune; installer=install.sh;; esac; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o "$$dir/$$exe" ./cmd/liltune; \
-		cp "$$installer" README.md THIRD_PARTY_NOTICES.txt config.yaml.example "$$dir/"; \
+		cp "$$installer" README.md LICENSE THIRD_PARTY_NOTICES.txt config.yaml.example "$$dir/"; \
 		if [ "$$os" = windows ] && command -v zip >/dev/null; then \
 			(cd "$$dir" && zip -9 -q "../$$target.zip" ./*); \
 			mv "$$stage/$$target.zip" "$(DIST)/liltune-$$target.zip"; \
