@@ -74,8 +74,6 @@ func TestNativePlayback(t *testing.T) {
 				return []byte(`{"data":[{"url":"` + srv.URL + `/trial","freeTrialInfo":{"start":0,"end":1}}]}`), nil
 			}
 			return []byte(`{"data":[{"id":` + id + `,"url":"` + srv.URL + `/audio/` + id + `.mp3"}]}`), nil
-		case "/song/detail":
-			return []byte(`{"songs":[{"dt":3000}]}`), nil
 		}
 		return []byte(`{"code":200}`), nil
 	}}

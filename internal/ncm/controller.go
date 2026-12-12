@@ -590,33 +590,6 @@ func (c *Controller) Lyrics(song model.Song) ([]model.LyricLine, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Playlist / like
-
-// AddToPlaylist likes the song (adds it to 我喜欢的音乐) via /like.
-func (c *Controller) AddToPlaylist(song model.Song) error {
-	if song.ID == "" {
-		return fmt.Errorf("song has no id")
-	}
-	if c.cli.Cookie() == "" {
-		return fmt.Errorf("login required to like a song (/login first)")
-	}
-	body, err := c.cli.Get("/like", url.Values{"id": {song.ID}, "like": {"true"}})
-	if err != nil {
-		return err
-	}
-	var resp struct {
-		Code int `json:"code"`
-	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return err
-	}
-	if resp.Code != 200 {
-		return fmt.Errorf("like failed (code %d)", resp.Code)
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
 // Playlists / recent
 
 // uid returns the logged-in user id ("" when not logged in or unknown).

@@ -16,40 +16,30 @@ WINDOWS_TARGETS ?= windows-amd64 windows-arm64
 
 .PHONY: build-all
 build-all:
-	@mkdir -p bin
+	@mkdir -p "bin"
 	@set -e; for t in $(UNIX_TARGETS) $(WINDOWS_TARGETS); do \
 		suffix=""; case "$$t" in windows-*) suffix=".exe";; esac; \
 		CGO_ENABLED=0 GOOS=$${t%-*} GOARCH=$${t#*-} $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o "bin/liltune-$$t$$suffix" ./cmd/liltune; \
 	done
 
-# Release archives: each platform tarball/zip carries the binary, the one-shot
-# install script (auto-detects the OS and installs mpv) plus the README/config.
-# .zip for Windows when zip(1) exists, .tar.gz otherwise (Windows 10+ ships
-# tar.exe, so tgz works there too).
+# Build directly in a temporary staging directory so releases only leave archives.
 .PHONY: release
-release: build-all
-	@mkdir -p $(DIST)
-	@set -e; for t in $(UNIX_TARGETS); do \
-		mkdir -p "$(DIST)/stage-$$t" ; \
-		cp "bin/liltune-$$t" "$(DIST)/stage-$$t/liltune" ; \
-		cp install.sh README.md THIRD_PARTY_NOTICES.txt config.yaml.example "$(DIST)/stage-$$t/" ; \
-		chmod +x "$(DIST)/stage-$$t/liltune" "$(DIST)/stage-$$t/install.sh" ; \
-		tar -C "$(DIST)/stage-$$t" -czf "$(DIST)/liltune-$$t.tar.gz" . ; \
-		rm -rf "$(DIST)/stage-$$t" ; \
-	done
-	@set -e; for t in $(WINDOWS_TARGETS); do \
-		mkdir -p "$(DIST)/stage-$$t" ; \
-		cp "bin/liltune-$$t.exe" "$(DIST)/stage-$$t/liltune.exe" ; \
-		cp install.ps1 README.md THIRD_PARTY_NOTICES.txt config.yaml.example "$(DIST)/stage-$$t/" ; \
-		if command -v zip >/dev/null 2>&1; then \
-			(cd "$(DIST)/stage-$$t" && zip -q -r "../liltune-$$t.zip" .) ; \
+release:
+	@mkdir -p "$(DIST)"
+	@set -e; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
+	for target in $(UNIX_TARGETS) $(WINDOWS_TARGETS); do \
+		os=$${target%-*}; arch=$${target#*-}; dir="$$stage/$$target"; mkdir "$$dir"; \
+		case "$$os" in windows) exe=liltune.exe; installer=install.ps1;; *) exe=liltune; installer=install.sh;; esac; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o "$$dir/$$exe" ./cmd/liltune; \
+		cp "$$installer" README.md THIRD_PARTY_NOTICES.txt config.yaml.example "$$dir/"; \
+		if [ "$$os" = windows ] && command -v zip >/dev/null; then \
+			(cd "$$dir" && zip -9 -q "../$$target.zip" ./*); \
+			mv "$$stage/$$target.zip" "$(DIST)/liltune-$$target.zip"; \
 		else \
-			tar -C "$(DIST)/stage-$$t" -czf "$(DIST)/liltune-$$t.tar.gz" . ; \
-		fi ; \
-		rm -rf "$(DIST)/stage-$$t" ; \
+			tar -C "$$dir" -czf "$$stage/$$target.tar.gz" .; \
+			mv "$$stage/$$target.tar.gz" "$(DIST)/liltune-$$target.tar.gz"; \
+		fi; \
 	done
-	@cp config.yaml.example README.md install.sh install.ps1 $(DIST)/
-	@ls -lh $(DIST)
 
 # Prove the tree still cross-compiles (catches accidental unix-only code).
 .PHONY: verify

@@ -110,8 +110,6 @@ func (c *Client) Get(path string, q url.Values) ([]byte, error) {
 	switch path {
 	case "/cloudsearch":
 		return c.search(q)
-	case "/song/detail":
-		return c.songDetail(q)
 	case "/song/url/client":
 		return c.clientSongURL(q)
 	case "/song/url":
@@ -120,8 +118,6 @@ func (c *Client) Get(path string, q url.Values) ([]byte, error) {
 		return c.songURL(q)
 	case "/lyric":
 		return c.lyric(q)
-	case "/like":
-		return c.like(q)
 	case "/user/playlist":
 		return c.userPlaylist(q)
 	case "/playlist/detail":
@@ -158,10 +154,6 @@ func (c *Client) search(q url.Values) ([]byte, error) {
 	return c.get(c.base+"/api/search/get", v)
 }
 
-func (c *Client) songDetail(q url.Values) ([]byte, error) {
-	return c.get(c.base+"/api/song/detail", url.Values{"ids": {q.Get("ids")}})
-}
-
 func (c *Client) songURL(q url.Values) ([]byte, error) {
 	level := q.Get("level")
 	if level == "" {
@@ -183,14 +175,6 @@ func (c *Client) lyric(q url.Values) ([]byte, error) {
 		"tv": {"-1"},
 	}
 	return c.get(c.base+"/api/song/lyric", v)
-}
-
-func (c *Client) like(q url.Values) ([]byte, error) {
-	data := map[string]any{
-		"trackId": q.Get("id"),
-		"like":    q.Get("like") == "true",
-	}
-	return c.weapiPost("/weapi/song/like", data)
 }
 
 func (c *Client) userPlaylist(q url.Values) ([]byte, error) {

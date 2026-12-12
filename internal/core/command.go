@@ -194,7 +194,7 @@ func (m *CommandManager) loginQR() (string, error) {
 	m.state.SetLoginQR(qrURL)
 	gen := m.qrGen.Add(1)
 	go m.pollQRLogin(gen)
-	return "请用网易云音乐 App 或微信扫码登录", nil
+	return "请用网易云音乐App扫码登录", nil
 }
 
 // loginPassword signs in with an account + password (phone or e-mail).

@@ -1,51 +1,60 @@
-// Package store provides a small SQLite-backed key/value store for persistence
-// (last queue, search keyword, etc.). Uses pure-Go modernc.org/sqlite so no cgo
-// toolchain is required and cross-compilation stays simple.
+// Package store persists the queue and playback mode as separate atomic files.
 package store
 
 import (
-	"database/sql"
 	"errors"
-
-	_ "modernc.org/sqlite"
+	"os"
+	"path/filepath"
 )
 
-// Store wraps a SQLite database.
-type Store struct {
-	db *sql.DB
-}
+type Store struct{ dir string }
 
-// Open opens (or creates) the SQLite database at path.
-func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
+func Open(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)`); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &Store{db: db}, nil
+	return &Store{dir: dir}, nil
 }
 
-// Set upserts a key/value pair.
-func (s *Store) Set(k, v string) error {
-	_, err := s.db.Exec(`INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v)
-	return err
+func (s *Store) path(key string) (string, error) {
+	switch key {
+	case "queue":
+		return filepath.Join(s.dir, "queue.json"), nil
+	case "playback_mode":
+		return filepath.Join(s.dir, "playback_mode"), nil
+	default:
+		return "", errors.New("unknown state key")
+	}
 }
 
-// Get returns the value for a key and whether it existed.
-func (s *Store) Get(k string) (string, bool, error) {
-	var v string
-	err := s.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, k).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
+func (s *Store) Get(key string) (string, bool, error) {
+	path, err := s.path(key)
 	if err != nil {
 		return "", false, err
 	}
-	return v, true, nil
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	return string(data), err == nil, err
 }
 
-// Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Set(key, value string) error {
+	path, err := s.path(key)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(s.dir, ".state-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(value); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}

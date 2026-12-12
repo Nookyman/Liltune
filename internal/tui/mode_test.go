@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,11 +12,11 @@ import (
 
 func TestModeKeyAndRestore(t *testing.T) {
 	env := newTestEnv(t)
-	db, err := store.Open(filepath.Join(t.TempDir(), "mode.db"))
+	db, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+
 	env.eng.SetStore(db)
 	m := env.model
 	m.width, m.height = 100, 30

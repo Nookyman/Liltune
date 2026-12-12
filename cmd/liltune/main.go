@@ -88,11 +88,13 @@ func main() {
 
 	// Optional persistence (queue, login cookie). Failure is not fatal.
 	var st *store.Store
-	if db, err := store.Open(filepath.Join(dataDir, "liltune.db")); err != nil {
+	if db, err := store.Open(dataDir); err != nil {
 		log.Printf("warning: store unavailable: %v", err)
 	} else {
 		st = db
-		defer st.Close()
+		if err := st.ImportLegacy(); err != nil {
+			log.Printf("warning: %v", err)
+		}
 	}
 
 	queue := player.NewQueue()

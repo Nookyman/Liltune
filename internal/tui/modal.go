@@ -62,7 +62,7 @@ func (m *Model) renderLoginModal(url string) string {
 	showSpacer := slack >= 4
 
 	if showSubtitle {
-		b.WriteString(dimStyle.Render("用网易云音乐 App 或微信扫码"))
+		b.WriteString(dimStyle.Render("用网易云音乐App扫码"))
 		b.WriteString("\n")
 	}
 	for _, line := range strings.Split(strings.TrimRight(qrText, "\n"), "\n") {
